@@ -67,10 +67,7 @@ use crate::pages::shelves::Frame;
 use crate::pages::artist::{ArtistAction, ArtistView};
 use crate::pages::search::{SearchAction, SearchPage};
 use crate::pages::{Covers, Opened, Picks};
-use crate::theme::{
-    BG, BORDER_SUBTLE, BOTTOM_BAR_H, CONTENT_X, CONTENT_X_RAIL_HIDDEN, GUTTER, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, PANEL, PANEL_RADIUS,
-    RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, SURFACE,
-};
+use crate::theme::*;
 use crate::ui::{id, id_at, sub, Curve, Id, Ui};
 use mochy_core::library::AppSettings;
 use mochy_core::link::LinkStateView;
