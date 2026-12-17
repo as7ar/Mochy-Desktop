@@ -3,6 +3,7 @@
 mod alert;
 mod cover_fade;
 mod devices;
+mod display_view;
 mod integrations;
 mod lyrics;
 mod lyrics_anim;
@@ -64,10 +65,8 @@ use crate::pages::shelves::Frame;
 use crate::pages::artist::{ArtistAction, ArtistView};
 use crate::pages::search::{SearchAction, SearchPage};
 use crate::pages::{Covers, Opened, Picks};
-use crate::theme::{
-    BG, BORDER_SUBTLE, BOTTOM_BAR_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, PANEL, PANEL_RADIUS, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, SURFACE,
-};
-use crate::ui::{id, id_at, sub, Curve, Id, Ui};
+use crate::theme::{BG, CONTENT_X, CONTENT_X_RAIL_HIDDEN, GUTTER, RIGHT_PANE_W, SURFACE};
+use crate::ui::{div, id, id_at, sub, Curve, Id, Ui};
 use mochy_core::library::AppSettings;
 use mochy_core::link::LinkStateView;
 use mochy_core::lyrics::models::Lyrics;
@@ -107,6 +106,7 @@ pub struct Shell {
     pub window_request: Option<WindowRequest>,
     pub maximized: bool,
     pub fullscreen: bool,
+    pub display: crate::display::DisplayState,
     // the window is covered or minimised, so nothing on screen needs moving pictures
     hidden: bool,
     // background restriction is active so decorative animations and decoders rest until the window is back
@@ -255,7 +255,9 @@ pub(crate) struct Metrics {
     // wide windows push the page over for the pane, and below 860 it slides over the page with a scrim
     pub pane_beside: bool,
     pub gutter: f32,
+    pub np_text: f32,
     pub compact: bool,
+    pub corner_top: f32,
     // below 560 the rail stays away whatever the toggle says
     pub rail_allowed: bool,
     // the iphone layout, and how much of the screen's top and foot the status bar and home bar keep
@@ -265,7 +267,7 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    fn new(width: f32, height: f32, _mac: bool, phone: bool, insets: Insets) -> Self {
+    fn new(width: f32, height: f32, mac: bool, phone: bool, insets: Insets) -> Self {
         if phone {
             return Self {
                 width,
@@ -273,22 +275,35 @@ impl Metrics {
                 pane_w: width,
                 pane_beside: false,
                 gutter: phone::GUTTER,
+                np_text: 88.0,
                 compact: true,
+                corner_top: insets.top + 6.0,
                 rail_allowed: false,
                 phone: true,
                 safe_top: insets.top,
                 safe_bottom: insets.bottom,
             };
         }
-        let pane_beside = width > 960.0;
-        let pane_w = if width <= 960.0 { 328.0f32.min(width * 0.88) } else { RIGHT_PANE_W };
+        let pane_beside = width > 860.0;
+        let pane_w = match width {
+            w if w <= 860.0 => 336.0f32.min(w * 0.88),
+            w if w <= 1120.0 => 296.0,
+            _ => RIGHT_PANE_W,
+        };
         Self {
             width,
             height,
             pane_w,
             pane_beside,
-            gutter: PAGE_PAD_X,
+            gutter: if width <= 1120.0 { 24.0 } else { GUTTER },
+            np_text: match width {
+                w if w <= 760.0 => 88.0,
+                w if w <= 1120.0 => 118.0,
+                _ => 150.0,
+            },
             compact: width <= 760.0,
+            // on the mac the finder-style unified toolbar traffic lights sit in the corner, so nav starts cleanly under them
+            corner_top: if mac { 52.0 } else { 12.0 },
             rail_allowed: width >= 560.0,
             phone: false,
             safe_top: 0.0,
@@ -298,7 +313,7 @@ impl Metrics {
 }
 
 impl Shell {
-    pub fn new(_gpu: &Gpu, _renderer: &mut Renderer, wake: Wake) -> Result<Self, String> {
+    pub fn new(gpu: &Gpu, renderer: &mut Renderer, wake: Wake) -> Result<Self, String> {
         let backend = Backend::start(wake.clone())?;
         backend.home();
         backend.library();
@@ -315,6 +330,7 @@ impl Shell {
             window_request: None,
             maximized: false,
             fullscreen: false,
+            display: crate::display::DisplayState::default(),
             hidden: false,
             restricted: false,
             bg_media_pending: false,
@@ -393,7 +409,7 @@ impl Shell {
             liked_ids: HashSet::new(),
             mirror_pushed_at: -10.0,
             mirror_sig: 0,
-            home: Home::new(),
+            home: Home::new(gpu, renderer)?,
             library: LibraryPage::new(),
             local: LocalPage::new(),
             search: SearchPage::default(),
@@ -469,14 +485,6 @@ impl Shell {
         self.current.as_ref().is_some_and(|s| self.liked_ids.contains(&s.id))
     }
 
-    pub(crate) fn toggle_like(&mut self) {
-        let Some(song) = self.current.clone().filter(|_| self.steer.is_none()) else { return };
-        if !self.liked_ids.remove(&song.id) {
-            self.liked_ids.insert(song.id.clone());
-        }
-        self.backend.toggle_like(song);
-    }
-
     pub(crate) fn steering_remote_name(&self) -> Option<String> {
         self.link_state.as_ref().and_then(|s| s.remote.as_ref()).map(|r| r.name.clone())
     }
@@ -543,12 +551,12 @@ impl Shell {
         #[cfg(target_os = "windows")]
         self.poll_smtc();
         // compile the full player's warp and lyrics bloom shaders only once they're actually needed
-        if self.warp.is_none() && (self.full_open || self.full_progress.is_some()) {
+        if self.warp.is_none() && (self.full_open || self.full_progress.is_some() || self.display.open) {
             if let Ok(shader) = renderer.shader(gpu, include_str!("../shaders/warp.agsl")) {
                 self.warp = Some(shader);
             }
         }
-        if self.lyrics_bloom.is_none() && (self.full_open || self.full_progress.is_some() || self.pane == Some(PaneTab::Lyrics)) {
+        if self.lyrics_bloom.is_none() && (self.full_open || self.full_progress.is_some() || self.pane == Some(PaneTab::Lyrics) || self.display.open) {
             if let Ok(shader) = renderer.shader(gpu, include_str!("../shaders/lyrics_bloom.agsl")) {
                 self.lyrics_bloom = Some(shader);
             }
@@ -750,6 +758,9 @@ impl Shell {
                 let was_canvas = settings_prefs::animated_covers_enabled(&self.settings);
                 let was_hq = settings_prefs::canvas_high_quality(&self.settings);
                 self.settings = s.clone();
+                if !self.display.prefs_loaded {
+                    self.display.load_prefs(&s);
+                }
                 self.settings_ui.devices.device_name_synced = false;
                 self.onboarding.sync_profile_from_settings(&s);
                 self.apply_settings();
@@ -794,7 +805,6 @@ impl Shell {
             Reply::SearchSuggestions { query, suggestions } => self.search.accept_suggestions(query, suggestions),
             Reply::Moods(result) => self.search.moods = Some(result),
             Reply::Category { browse_id, result } => self.search.accept_category(browse_id, result),
-            Reply::MoodCovers { browse_id, params, covers } => self.search.accept_mood_covers(browse_id, params, covers),
             Reply::Artist { id, result } => {
                 sheet::artist_arrived(self, &id, result.as_ref().ok().map(|d| crate::pages::artist::artist_songs(&d.page)));
                 if let Some(view) = self.artist.as_mut().filter(|a| a.id == id) {
@@ -1303,6 +1313,52 @@ impl Shell {
         }
     }
 
+
+    pub fn display_frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
+        self.tick_playback(time);
+        self.tick_clock(time);
+        scene.background = BG;
+        display_view::draw(self, ui, scene, text, scene.width(), scene.height(), time);
+    }
+
+    pub fn display_next_wakeup(&self, ui: &Ui, time: f32) -> Option<Duration> {
+        let _ = ui;
+        if !self.display.open {
+            return None;
+        }
+        if !self.pending_images.is_empty() || self.buffering() {
+            return Some(Duration::ZERO);
+        }
+        let synced_lyrics = matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced);
+        if (self.playing() && synced_lyrics) || self.yt_ambient.is_fading(time) {
+            return Some(Duration::ZERO);
+        }
+        let mut soonest: Option<Duration> = None;
+        let mut push = |d: Duration| {
+            soonest = Some(match soonest {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        };
+        if self.settings.animated_backgrounds && self.yt_video_image.is_none() {
+            push(Duration::from_millis(if self.playing() { 33 } else { 50 }));
+        }
+        if self.playing() {
+            push(Duration::from_millis(250));
+        }
+        soonest
+    }
+
+    pub fn save_display_prefs(&mut self) {
+        self.display.save_prefs(&mut self.settings);
+        self.backend.update_settings(self.settings.clone());
+    }
+
+    pub fn notify_display_error(&mut self, msg: String) {
+        self.display.last_error = Some(msg.clone());
+        self.toast = Some((msg, None));
+    }
+
     pub fn frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
         let m = Metrics::new(scene.width(), scene.height(), self.mac, self.phone, self.insets);
         self.tick_playback(time);
@@ -1311,35 +1367,16 @@ impl Shell {
         if let Some(action) = alert::clicked(self, ui) {
             self.alert_action(action);
         }
-        let anim = settings_prefs::animations_enabled(&self.settings);
-        let rail_t = ui.flag(id("rail"), self.sidebar_open && m.rail_allowed, if anim { 0.24 } else { 0.0 });
-        let rail_w = RAIL_W_COMPACT + (RAIL_W_EXPANDED - RAIL_W_COMPACT) * rail_t;
-        let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.36 } else { 0.28 });
+        let rail_on = self.sidebar_open && m.rail_allowed;
+        let rail = ui.flag(id("rail"), rail_on, if rail_on { 0.5 } else { 0.36 });
+        let pane = ui.flag(id("pane"), self.pane.is_some(), if self.pane.is_some() { 0.52 } else { 0.42 });
         if let Some(tab) = self.pane {
             self.shown_pane = tab;
         }
-        let body_h = (m.height - BOTTOM_BAR_H - OUTER_GAP * 3.0).max(200.0);
-        let rail_rect = Rect::new(OUTER_GAP, OUTER_GAP, rail_w, body_h);
-        let pane_w_active = if m.pane_beside { m.pane_w * pane } else { 0.0 };
-        let pane_gap = if pane_w_active > 0.5 { OUTER_GAP } else { 0.0 };
-        let main_x = if m.rail_allowed { rail_rect.right() + OUTER_GAP } else { OUTER_GAP };
-        let main_w = (m.width - main_x - OUTER_GAP - pane_w_active - pane_gap).max(320.0);
-        let main = if m.phone {
-            Rect::new(0.0, 0.0, m.width, m.height)
-        } else {
-            Rect::new(main_x, OUTER_GAP, main_w, body_h)
-        };
-        let right_pane_rect = if m.pane_beside {
-            Rect::new(main.right() + OUTER_GAP, OUTER_GAP, m.pane_w, body_h)
-        } else {
-            Rect::new(m.width - OUTER_GAP - m.pane_w * pane, OUTER_GAP, m.pane_w, body_h)
-        };
-        let bottom_bar_rect = Rect::new(
-            OUTER_GAP,
-            m.height - BOTTOM_BAR_H - OUTER_GAP,
-            (m.width - OUTER_GAP * 2.0).max(320.0),
-            BOTTOM_BAR_H,
-        );
+        // the page moves in closer to the edge with the rail away, which is the push people see when it opens
+        let content_x = CONTENT_X_RAIL_HIDDEN + (CONTENT_X - CONTENT_X_RAIL_HIDDEN) * rail;
+        let pane_space = if m.pane_beside { m.pane_w * pane } else { 0.0 };
+        let main = Rect::new(0.0, 0.0, m.width - pane_space, m.height);
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
 
@@ -1351,25 +1388,26 @@ impl Shell {
                     self.phone_page(ui, scene, text, main, &m, time);
                 }
             } else if full < 0.999 {
-                scene.fill(main, PANEL_RADIUS, PANEL);
-                scene.push_clip(main, PANEL_RADIUS);
-                self.page(ui, scene, text, main, PAGE_PAD_X, &m, time);
+                scene.push_clip(main, 0.0);
+                self.page(ui, scene, text, main, content_x, &m, time);
                 scene.pop_clip();
-                scene.stroke(main, PANEL_RADIUS, 1.0, BORDER_SUBTLE);
-                if m.rail_allowed {
-                    rail::sidebar(self, ui, scene, text, rail_rect, rail_t);
+                if rail > 0.001 {
+                    rail::sidebar(self, ui, scene, text, &m, rail);
                 }
                 if m.pane_beside && pane > 0.001 {
-                    pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                    pane::draw(self, ui, scene, text, &m, pane);
                 }
-                pill::draw(self, ui, scene, text, bottom_bar_rect, &m);
-                self.pill_rect = ui.rect(id("pill-body")).or(Some(bottom_bar_rect));
+                pill::draw(self, ui, scene, text, main, &m);
+                if let Some(r) = ui.rect(id("pill-body")) {
+                    self.pill_rect = Some(r);
+                }
+                rail::corner_nav(self, ui, scene, text, &m);
                 if !m.pane_beside && pane > 0.001 {
-                    pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                    pane::draw(self, ui, scene, text, &m, pane);
                 }
             }
             if full > 0.001 {
-                let from = self.pill_rect.unwrap_or(bottom_bar_rect);
+                let from = self.pill_rect.unwrap_or(Rect::new(main.w * 0.5 - 230.0, 24.0, 460.0, 46.0));
                 player::draw(self, ui, scene, text, m.width, m.height, full, from, time);
             }
             sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
@@ -1382,15 +1420,13 @@ impl Shell {
         }
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
         alert::draw(self, ui, scene, text, m.width, m.height);
-        // on a phone the toast floats over the mini player, on desktop just above the bottom player bar
+        // on a phone the toast floats over the mini player, or under the status bar while the player covers everything
         let toast_at = match (m.phone, self.full_open) {
             (true, true) => m.safe_top + 120.0,
             (true, false) => phone::foot_top(self, &m) + 12.0,
-            (false, true) => m.height,
-            (false, false) => bottom_bar_rect.y + 12.0,
+            (false, _) => main.bottom(),
         };
-        let toast_bounds = if m.phone { main } else { Rect::new(0.0, 0.0, m.width, m.height) };
-        toast::draw(self, ui, scene, text, toast_bounds, toast_at, time);
+        toast::draw(self, ui, scene, text, main, toast_at, time);
         profiles::draw_gate(self, ui, scene, text, m.width, m.height);
         window_controls::draw(self, ui, scene, text, m.width);
         self.push_player_mirror(false);
@@ -1524,15 +1560,22 @@ impl Shell {
             self.close_artist();
             self.backend.local_tracks();
         }
-        if ui.clicked(id("rail-liked")) {
+        let library_shortcut = if ui.clicked(id("rail-liked")) {
+            Some((2, false))
+        } else if ui.clicked(id("rail-new")) {
+            Some((1, true))
+        } else {
+            None
+        };
+        if let Some((filter, focus_name)) = library_shortcut {
             self.tab = Tab::Library;
             self.close_route();
             self.close_artist();
             self.library.close_picker();
-            let _ = self.library.handle(LibraryAction::Filter(2), &self.backend);
-        }
-        if ui.clicked(id("rail-new")) {
-            playlist_form::open_new(self, Vec::new());
+            let _ = self.library.handle(LibraryAction::Filter(filter), &self.backend);
+            if focus_name {
+                ui.focus(id("lib-new-name"));
+            }
         }
         if ui.clicked(id("nav-search")) {
             self.tab = Tab::Search;
@@ -1606,11 +1649,8 @@ impl Shell {
         if ui.clicked(id("rail-profile")) {
             self.open_settings(Some("profiles"), None);
         }
-        if ui.clicked(id("pill-like")) {
-            self.toggle_like();
-        }
-        if ui.clicked(id("pill-expand")) && self.current.is_some() {
-            self.full_open = true;
+        if ui.clicked(id("pill-display")) || ui.clicked(id("fp-display")) {
+            self.display.request(crate::display::DisplayCommand::Toggle);
         }
         if ui.clicked(id("pill-play")) {
             self.toggle_play();
@@ -1773,32 +1813,20 @@ impl Shell {
         }
     }
 
-    fn page_frame(&self, main: Rect, content_x: f32, m: &Metrics) -> Frame {
-        let top = if m.phone {
-            m.safe_top + 12.0
-        } else if self.mac {
-            PAGE_PAD_TOP
-        } else {
-            (window_controls::BOTTOM - OUTER_GAP + 6.0).max(PAGE_PAD_TOP)
-        };
-        let bottom = if m.phone { 132.0 } else { 32.0 };
-        Frame { content_x, gutter: m.gutter, width: main.w, top, bottom }
-    }
-
     fn artist_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics) {
         let scale = scene.scale();
         let closing = self.artist.is_none();
         let Some(view) = (if closing { self.closing_artist.take() } else { self.artist.take() }) else { return };
-        scene.fill(main, 0.0, if m.phone { Color::BLACK } else { PANEL });
+        scene.fill(main, 0.0, Color::BLACK);
         let live = self.artist_canvas_image;
         self.artist_banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h);
         let fade_id = sub(id("artist-canvas-fade"), id(&view.id));
         let fade = ui.flag(fade_id, live.is_some(), if settings_prefs::animations_enabled(&self.settings) { 0.6 } else { 0.0 });
         let clicked_rect = ui.clicked_rect();
-        let frame = self.page_frame(main, content_x, m);
         let (action, picks) = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-            let (el, action) = view.view(ui, &mut covers, &frame, main, live, fade);
+            let frame = Frame { content_x, gutter: m.gutter, width: main.w };
+            let (el, action) = view.view(ui, &mut covers, &frame, main, m.corner_top + 4.0, live, fade);
             ui.render(scene, text, el, main);
             (action, covers.take())
         };
@@ -1856,7 +1884,6 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     fn tab_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics, time: f32) {
         let scale = scene.scale();
-        let frame = self.page_frame(main, content_x, m);
         let clicked_rect = ui.clicked_rect().or_else(|| ui.input.pointer.map(|(x, y)| Rect::new(x - 84.0, y - 84.0, 168.0, 168.0)));
         match self.tab {
             Tab::Home => {
@@ -1868,9 +1895,10 @@ impl Shell {
                     HeroAction::None => {}
                 }
                 let cover = self.current.as_ref().map(|s| s.thumbnail.as_str()).or_else(|| self.home.first_cover());
-                self.home.backdrop(scene, main, cover.and_then(|url| self.images.theme(url)));
+                self.home.backdrop(scene, main, time, cover.and_then(|url| self.images.grid(url)));
                 let playing = self.playing();
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
+                let frame = Frame { content_x, gutter: m.gutter, width: main.w };
                 let view = self.home.view(ui, &mut covers, &frame, main.h, self.current.as_ref(), playing, time);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
@@ -1878,6 +1906,7 @@ impl Shell {
             }
             Tab::Library => {
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
+                let frame = Frame { content_x, gutter: m.gutter, width: main.w };
                 let (view, action) = self.library.view(ui, &mut covers, &frame);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
@@ -1899,6 +1928,7 @@ impl Shell {
                 let playing_id = self.current.as_ref().map(|s| s.id.clone());
                 let (action, picks) = {
                     let mut covers = Covers::new(&mut self.images, &self.backend, scale);
+                    let frame = Frame { content_x, gutter: m.gutter, width: main.w };
                     let (view, action) = self.local.view(ui, &mut covers, &frame, &folders, &files, playing_id.as_deref());
                     ui.render(scene, text, view, main);
                     (action, covers.take())
@@ -1934,7 +1964,8 @@ impl Shell {
                 let hide_explicit = self.settings.hide_explicit;
                 let (actions, picks) = {
                     let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                    let (view, actions) = self.search.view(ui, &mut covers, &frame, &history, self.library.snapshot(), &self.local.tracks, hide_explicit);
+                    let frame = Frame { content_x, gutter: m.gutter, width: main.w };
+                    let (view, actions) = self.search.view(ui, &mut covers, &frame, &history, self.library.snapshot(), &self.local.tracks, hide_explicit, m.corner_top + 40.0);
                     ui.render(scene, text, view, main);
                     (actions, covers.take())
                 };
@@ -1949,7 +1980,6 @@ impl Shell {
                         SearchAction::LoadMore { query, filter, token } => self.backend.search_more(&query, filter, &token, hide_explicit),
                         SearchAction::Suggest(q) => self.backend.search_suggestions(&q, hide_explicit),
                         SearchAction::Moods => self.backend.moods(),
-                        SearchAction::PrefetchMoodCovers { browse_id, params } => self.backend.mood_covers(&browse_id, params.as_deref()),
                         SearchAction::OpenCategory { browse_id, params, title, color } => {
                             self.backend.category(&browse_id, params.as_deref());
                             self.search.category = Some(crate::pages::search::Category { title, color, browse_id, items: None });
@@ -1969,9 +1999,10 @@ impl Shell {
                 self.follow(picks, ui, clicked_rect);
             }
         }
+        self.home.top_bar(scene, main);
     }
 
-    // an album or playlist page with a subtle theme wash at the top and a full-width track table
+    // an album or playlist page with the cover's own colour fading in behind it, the way the phone's detail pages tint
     fn collection_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics) {
         let scale = scene.scale();
         let is_closing = self.route.is_none();
@@ -1981,10 +2012,9 @@ impl Shell {
         let theme = Color::rgba(fade(ui, 0, target.r), fade(ui, 1, target.g), fade(ui, 2, target.b), 1.0);
         let playing_id = self.current.as_ref().map(|s| s.id.clone());
         let sounding = self.playing();
-        let frame = self.page_frame(main, content_x, m);
-        if m.phone {
-            scene.fill(main, 0.0, Color::BLACK);
-        }
+        let col_canvas = self.col_canvas_image;
+        let col_key = format!("{:?}", page.opened.id);
+        let col_canvas_fade = ui.flag(sub(id("col-canvas-fade"), id(&col_key)), col_canvas.is_some(), if settings_prefs::animations_enabled(&self.settings) { 0.45 } else { 0.0 });
         // your own playlist's songs can be dragged into a new order, and a drop is saved by song id
         page.editable = matches!(&page.opened.id, CollectionId::Playlist(pid) if sheet::is_yours(self, pid));
         let (drag, moved) = page.reorder(ui);
@@ -1993,9 +2023,10 @@ impl Shell {
         }
         let action = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-            page.backdrop(scene, &mut covers, main, theme);
-            let (view, action) = page.view(ui, &mut covers, &frame, main, playing_id.as_deref(), sounding, &drag);
+            page.backdrop(scene, &mut covers, main, theme, col_canvas, col_canvas_fade);
+            let (view, action) = page.view(ui, &mut covers, main, m.corner_top + 4.0, playing_id.as_deref(), sounding, &drag);
             ui.render(scene, text, view, main);
+            page.top_fade(scene, main, theme);
             action
         };
         let songs = page.songs().to_vec();
@@ -2024,6 +2055,13 @@ impl Shell {
                     sheet::open_listed(self, song, &reload, id_at("collection-more", i), if at_pointer { ui.input.pointer } else { None });
                 }
             }
+        }
+        self.home.top_bar(scene, main);
+        // the back button goes on after the frosted bar, which would otherwise blur it away
+        let back_x = (content_x + 20.0).max(72.0);
+        if let Some(page) = self.route.as_ref() {
+            let back = page.back_button(ui, back_x, m.corner_top + 4.0);
+            ui.render(scene, text, div().w_full().h_full().child(back), main);
         }
     }
 }

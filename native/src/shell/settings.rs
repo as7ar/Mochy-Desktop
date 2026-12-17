@@ -12,48 +12,20 @@ use super::Shell;
 use crate::audio::eq::curve_db;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
-use crate::theme::{
-    bold, font, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
-    TEXT_TERTIARY,
-};
-use crate::ui::{col, div, icon, id, id_at, paint, row, text, text_raw, El, Id, Painter, Ui};
+use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, id_at, paint, row, text, El, Id, Painter, Ui};
 use crate::widgets::{bounce, hover, slider, text_field, toggle_switch, TextFieldOpts};
 use mochy_core::library::AppSettings;
 use serde_json::json;
 
-// matte oled & frosted glass modal colours
-const MODAL_BG: Color = PANEL;
-const MODAL_GLASS_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0, 0.82);
-const CARD_BG: Color = SURFACE;
+// the modal's colours
+const MODAL_BG: Color = Color::hex(0x151515);
+const CARD_BG: Color = Color::hex(0x1f1f1f);
 const BADGE_BG: Color = Color::hex(0xe8e8ea);
 const BADGE_INK: Color = Color::hex(0x111111);
-const CLOSE_BG: Color = SURFACE_HOVER;
+const CLOSE_BG: Color = Color::hex(0x4e4e4e);
 const DANGER: Color = Color::hex(0xff8a80);
 const GREEN: Color = Color::hex(0x4ade80);
-
-// desaturated accents for subtle top-right bento geometric motifs
-const MOTIF_SLATE: Color = Color::hex(0x6e84a3);
-const MOTIF_SAGE: Color = Color::hex(0x6b8c82);
-const MOTIF_AMBER: Color = Color::hex(0x9a8268);
-const MOTIF_PLUM: Color = Color::hex(0x837494);
-const MOTIF_ROSE: Color = Color::hex(0x8e727c);
-
-const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
-    ("AUDIO", &[Category::AudioLab, Category::Playback, Category::Local]),
-    ("APPEARANCE", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
-    (
-        "SYSTEM",
-        &[
-            Category::Profiles,
-            Category::Devices,
-            Category::Integrations,
-            Category::Modules,
-            Category::Storage,
-            Category::Advanced,
-            Category::Experimental,
-        ],
-    ),
-];
 
 pub(crate) struct SettingsUi {
     pub open: bool,
@@ -139,7 +111,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
 
     let full = Rect::new(0.0, 0.0, w, h);
-    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.46 * open));
+    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.60 * open));
     // scrim captures pointer clicks outside the card
     ui.render(scene, text_system, div().id(id("sp-scrim")).w_full().h_full(), full);
 
@@ -156,39 +128,34 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let close_id = id("sp-close");
     let ch = hover(ui, close_id);
-    let cs = bounce(ui, close_id, 1.0, 0.92);
+    let cs = bounce(ui, close_id, 1.06, 0.90);
     let close_btn = row()
         .id(close_id)
-        .size(32.0, 32.0)
-        .radius(10.0)
+        .size(42.0, 42.0)
+        .radius(21.0)
         .center()
-        .bg(CLOSE_BG.lerp(PILL_ACTIVE, ch))
-        .stroke(1.0, BORDER_SUBTLE)
+        .bg(Color::rgba(CLOSE_BG.r + 0.08 * ch, CLOSE_BG.g + 0.08 * ch, CLOSE_BG.b + 0.08 * ch, 0.95))
         .scale(cs)
-        .child(icon("close", 14.0, TEXT))
-        .absolute(Some(18.0), Some(18.0), None, None);
+        .child(icon("close", 15.0, Color::WHITE))
+        .absolute(Some(22.0), Some(24.0), None, None);
 
     // the card takes its own clicks, so a press on its background never reaches the dim behind it and closes everything
-    let glass_on = blur_enabled(&shell.settings);
-    let mut card = row()
+    let card = row()
         .id(id("sp-card"))
         .w_full()
         .h_full()
-        .radius(20.0)
-        .bg(if glass_on { MODAL_GLASS_BG } else { MODAL_BG })
-        .stroke(1.0, BORDER_GLASS)
+        .radius(44.0)
+        .bg(MODAL_BG)
+        .stroke(1.0, Color::WHITE.with_alpha(0.08))
         .shadow(28.0, 90.0, Color::BLACK.with_alpha(0.55 * open))
         .clip()
         .opacity(open)
         .scale(0.96 + 0.04 * open)
         .offset(0.0, 18.0 * (1.0 - open))
         .child(sidebar)
-        .child(div().w(1.0).h_full().no_shrink().bg(BORDER_GLASS))
+        .child(div().w(1.0).h_full().no_shrink().bg(Color::WHITE.with_alpha(0.11)))
         .child(right)
         .child(close_btn);
-    if glass_on {
-        card = card.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
 
     ui.render(scene, text_system, card, card_rect);
 }
@@ -210,19 +177,19 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
         return;
     }
     let prev_cat = shell.settings_ui.category;
-    for cat in Category::ALL {
-        if ui.clicked(id_at("sp-cat", cat as usize)) {
-            if prev_cat == Category::Devices && cat != Category::Devices && shell.settings_ui.devices.is_pairing() {
+    for (idx, cat) in Category::ALL.iter().enumerate() {
+        if ui.clicked(id_at("sp-cat", idx)) {
+            if prev_cat == Category::Devices && *cat != Category::Devices && shell.settings_ui.devices.is_pairing() {
                 shell.backend.link_close_pairing();
             }
-            shell.settings_ui.category = cat;
+            shell.settings_ui.category = *cat;
             shell.settings_ui.phone_page = true;
             shell.settings_ui.audio_lab_sub = None;
             shell.settings_ui.devices.reset_sub();
             shell.settings_ui.integrations.reset();
-            if cat == Category::Storage {
+            if *cat == Category::Storage {
                 shell.backend.storage_stats();
-            } else if cat == Category::Devices {
+            } else if *cat == Category::Devices {
                 shell.backend.link_state();
             }
         }
@@ -318,39 +285,40 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
             }
         }
     } else {
-        for (g_idx, (group_label, cats)) in SIDEBAR_GROUPS.iter().enumerate() {
-            list = list.child(
-                text_raw(*group_label, bold(10.5, TEXT_TERTIARY).tracking(0.08))
-                    .margin(if g_idx == 0 { 6.0 } else { 14.0 }, 0.0, 4.0, 10.0),
-            );
-            for &cat in *cats {
-                let me = id_at("sp-cat", cat as usize);
-                // a phone's list only leads somewhere, so nothing in it stays lit
-                let active = !shell.phone && shell.settings_ui.category == cat;
-                let h = hover(ui, me);
-                let bg = if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
-                let badge = row()
-                    .size(28.0, 28.0)
-                    .radius(8.0)
-                    .center()
-                    .no_shrink()
-                    .bg(Color::WHITE.with_alpha(if active { 0.14 } else { 0.06 }))
-                    .child(icon(cat.icon(), 14.0, Color::WHITE.with_alpha(if active { 1.0 } else { 0.80 })));
-                let item = row()
-                    .id(me)
-                    .w_full()
-                    .min_h(38.0)
-                    .px(10.0)
-                    .py(6.0)
-                    .gap(10.0)
-                    .radius(10.0)
-                    .bg(bg)
-                    .stroke(1.0, if active { BORDER_SUBTLE } else { Color::TRANSPARENT })
-                    .child(badge)
-                    .child(text(cat.label(), bold(13.5, Color::WHITE.with_alpha(if active { 1.0 } else { 0.86 })).lines(1)).grow(1.0).min_w(0.0))
-                    .child_if(shell.phone, || icon("chevron", 12.0, Color::WHITE.with_alpha(0.4)));
-                list = list.child(item);
+        for (idx, cat) in Category::ALL.iter().enumerate() {
+            let me = id_at("sp-cat", idx);
+            // a phone's list only leads somewhere, so nothing in it stays lit
+            let active = !shell.phone && shell.settings_ui.category == *cat;
+            let h = hover(ui, me);
+            let bg = if active {
+                Color::WHITE.with_alpha(0.16)
+            } else {
+                Color::WHITE.with_alpha(0.07 * h)
+            };
+            let badge = row()
+                .size(34.0, 34.0)
+                .radius(17.0)
+                .center()
+                .no_shrink()
+                .bg(Color::WHITE.with_alpha(if active { 0.16 } else { 0.08 }))
+                .child(icon(cat.icon(), 16.0, Color::WHITE.with_alpha(if active { 1.0 } else { 0.82 })));
+            let mut item = row()
+                .id(me)
+                .w_full()
+                .min_h(52.0)
+                .px(12.0)
+                .py(8.0)
+                .gap(12.0)
+                .radius(20.0)
+                .bg(bg)
+                .child(badge)
+                .child(text(cat.label(), bold(14.5, Color::WHITE.with_alpha(if active { 1.0 } else { 0.88 })).lines(1)).grow(1.0).min_w(0.0))
+                .child_if(shell.phone, || icon("chevron", 12.0, Color::WHITE.with_alpha(0.4)));
+            // the gap before storage
+            if *cat == Category::Storage {
+                item = item.margin(14.0, 0.0, 0.0, 0.0);
             }
+            list = list.child(item);
         }
     }
 
@@ -402,7 +370,7 @@ pub(super) fn page_title<'a>(label: &'static str) -> El<'a> {
 }
 
 pub(super) fn card_group<'a>() -> El<'a> {
-    col().w_full().radius(16.0).bg(CARD_BG).stroke(1.0, BORDER_SUBTLE).pad(6.0, 6.0, 6.0, 6.0).gap(2.0)
+    col().w_full().radius(26.0).bg(CARD_BG).pad(6.0, 6.0, 6.0, 6.0).gap(2.0)
 }
 
 pub(super) fn row_divider<'a>() -> El<'a> {
@@ -540,154 +508,7 @@ pub(super) fn slider_row<'a>(
     (block, changed)
 }
 
-#[derive(Clone, Copy)]
-enum BentoMotif {
-    Arcs,
-    Blocks,
-    Bars,
-    Pills,
-    Grid,
-}
-
-fn paint_bento_motif(p: &mut Painter<'_>, r: Rect, motif: BentoMotif, tint: Color) {
-    p.scene.push_clip(r, 16.0);
-    p.scene.fill(
-        r,
-        16.0,
-        Fill::Radial {
-            center: (r.right() - 18.0, r.y + 18.0),
-            radius: (r.w * 0.58, r.h * 0.85),
-            inner: tint.with_alpha(0.09),
-            outer: tint.with_alpha(0.0),
-            eased: true,
-        },
-    );
-    let fill = tint.with_alpha(0.08);
-    let stroke = tint.with_alpha(0.14);
-    match motif {
-        BentoMotif::Arcs => {
-            let (cx, cy) = (r.right() - 8.0, r.y + 6.0);
-            for (rad, a_fill, a_stroke) in [(60.0f32, 0.05f32, 0.12f32), (38.0, 0.07, 0.14), (20.0, 0.10, 0.0)] {
-                let circle = Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0);
-                p.scene.fill(circle, rad, tint.with_alpha(a_fill));
-                if a_stroke > 0.0 {
-                    p.scene.stroke(circle, rad, 1.0, tint.with_alpha(a_stroke));
-                }
-            }
-        }
-        BentoMotif::Blocks => {
-            let b1 = Rect::new(r.right() - 46.0, r.y - 14.0, 64.0, 48.0);
-            let b2 = Rect::new(r.right() - 24.0, r.y + 14.0, 42.0, 42.0);
-            p.scene.fill(b1, 14.0, fill);
-            p.scene.stroke(b1, 14.0, 1.0, stroke);
-            p.scene.fill(b2, 11.0, tint.with_alpha(0.11));
-        }
-        BentoMotif::Bars => {
-            let heights = [34.0f32, 54.0, 40.0, 62.0, 28.0];
-            let (bw, gap) = (8.0f32, 5.0f32);
-            let start_x = r.right() - (heights.len() as f32 * (bw + gap)) + 2.0;
-            for (i, bh) in heights.into_iter().enumerate() {
-                let bar = Rect::new(start_x + i as f32 * (bw + gap), r.y - 10.0, bw, bh);
-                p.scene.fill(bar, 4.0, tint.with_alpha(if i % 2 == 1 { 0.13 } else { 0.07 }));
-            }
-        }
-        BentoMotif::Pills => {
-            let p1 = Rect::new(r.right() - 62.0, r.y - 6.0, 82.0, 24.0);
-            let p2 = Rect::new(r.right() - 42.0, r.y + 24.0, 58.0, 20.0);
-            p.scene.fill(p1, 12.0, fill);
-            p.scene.stroke(p1, 12.0, 1.0, stroke);
-            p.scene.fill(p2, 10.0, tint.with_alpha(0.11));
-        }
-        BentoMotif::Grid => {
-            let (sz, gap) = (26.0f32, 6.0f32);
-            let x0 = r.right() - (sz * 2.0 + gap) + 10.0;
-            let y0 = r.y - 8.0;
-            for row_i in 0..2 {
-                for col_i in 0..2 {
-                    let cell = Rect::new(x0 + col_i as f32 * (sz + gap), y0 + row_i as f32 * (sz + gap), sz, sz);
-                    let a = if (row_i + col_i) % 2 == 0 { 0.11 } else { 0.06 };
-                    p.scene.fill(cell, 7.0, tint.with_alpha(a));
-                    p.scene.stroke(cell, 7.0, 1.0, stroke);
-                }
-            }
-        }
-    }
-    p.scene.pop_clip();
-}
-
-fn bento_row<'a>(phone: bool, left: El<'a>, right: El<'a>) -> El<'a> {
-    if phone {
-        col().w_full().gap(10.0).child(left.w_full()).child(right.w_full())
-    } else {
-        row()
-            .w_full()
-            .gap(12.0)
-            .child(left.grow(1.0).w(0.0).min_w(0.0))
-            .child(right.grow(1.0).w(0.0).min_w(0.0))
-    }
-}
-
-fn bento_badge<'a>(icon_name: &'static str) -> El<'a> {
-    row()
-        .size(34.0, 34.0)
-        .radius(10.0)
-        .center()
-        .no_shrink()
-        .bg(SURFACE_HOVER)
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon(icon_name, 16.0, TEXT))
-}
-
-fn bento_card_frame<'a>(me: Id, h: f32, active_border: bool, motif: BentoMotif, tint: Color, content: El<'a>) -> El<'a> {
-    div()
-        .id(me)
-        .radius(16.0)
-        .bg(CARD_BG.lerp(SURFACE_HOVER, h))
-        .stroke(1.0, if active_border { Color::WHITE.with_alpha(0.28) } else { BORDER_SUBTLE })
-        .clip()
-        .child(paint(move |p: &mut Painter<'_>, r: Rect| paint_bento_motif(p, r, motif, tint)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .child(content)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn bento_toggle_card<'a>(
-    ui: &mut Ui,
-    me: Id,
-    icon_name: &'static str,
-    title: &'static str,
-    subtitle: &'static str,
-    on: bool,
-    motif: BentoMotif,
-    tint: Color,
-) -> (El<'a>, bool) {
-    let flipped = ui.clicked(me);
-    let h = hover(ui, me);
-    let inner = col()
-        .w_full()
-        .min_h(112.0)
-        .p(16.0)
-        .gap(14.0)
-        .justify_between()
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .align_center()
-                .child(bento_badge(icon_name))
-                .child(toggle_switch(ui, me, on)),
-        )
-        .child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(title, bold(14.5, TEXT).lines(1)))
-                .child(text(subtitle, font(12.0, TEXT_SECONDARY).lines(1))),
-        );
-    (bento_card_frame(me, h, false, motif, tint, inner), flipped)
-}
-
-// audio lab, with the 2-column bento hub, the equalizer, transition and audio quality
+// audio lab, with the hub, the equalizer and audio quality
 
 fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if ui.clicked(id("alab-back")) {
@@ -715,11 +536,6 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                 "low" => "Low",
                 _ => "Auto",
             };
-            let quality_sub = match shell.settings.audio_quality.as_str() {
-                "high" => "Highest stream quality",
-                "low" => "Reduced data usage",
-                _ => "Adaptive bitrate",
-            };
             let t_mode = pref_str(&shell.settings, &["playback", "transition"], "gapless");
             let t_secs = pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0).clamp(1.0, 12.0);
             let t_cross = t_mode == "crossfade";
@@ -730,169 +546,50 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
             };
             let t_overlap = if t_cross { 0.18 + 0.62 * (t_secs - 1.0) / 11.0 } else { 0.04 };
 
-            let eq_id = id("alab-open-eq");
-            let eq_h = hover(ui, eq_id);
-            let eq_card = bento_card_frame(
-                eq_id,
-                eq_h,
-                eq_on,
-                BentoMotif::Bars,
-                MOTIF_SLATE,
-                col()
-                    .w_full()
-                    .min_h(168.0)
-                    .p(16.0)
-                    .gap(12.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("volume"))
-                            .child(
-                                row()
-                                    .gap(7.0)
-                                    .align_center()
-                                    .child(div().size(6.0, 6.0).radius(3.0).bg(if eq_on { GREEN } else { TEXT_TERTIARY }))
-                                    .child(text(if eq_on { "Active" } else { "Off" }, bold(11.5, if eq_on { TEXT } else { TEXT_SECONDARY })))
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(52.0)
-                            .radius(10.0)
-                            .bg(Color::hex(0x121215))
-                            .stroke(1.0, BORDER_SUBTLE)
-                            .px(8.0)
-                            .py(6.0)
-                            .child(paint(move |p: &mut Painter<'_>, r: Rect| draw_eq_curve(p, r, &eq, false)).w_full().h_full()),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Equalizer", bold(15.0, TEXT).lines(1)))
-                            .child(text(if eq_on { "6-band parametric · Active" } else { "6-band parametric · Off" }, font(12.0, TEXT_SECONDARY).lines(1))),
-                    ),
-            );
+            let trans_preview = transition_picture::picture(ui, id("alab-trans-pic"), t_overlap, t_cross).w(78.0).h(34.0).no_shrink();
+            let eq_card = lab_hub_card(ui, id("alab-open-eq"), "volume", "Equalizer", if eq_on { "Active" } else { "Off" }, eq_on, Some(paint(move |p: &mut Painter<'_>, r: Rect| draw_eq_curve(p, r, &eq, false)).w(78.0).h(34.0).no_shrink()));
+            let q_card = lab_hub_card(ui, id("alab-open-quality"), "sparkles", "Audio Quality", quality_label, false, None);
+            let trans_card = lab_hub_card(ui, id("alab-open-transition"), "shuffle", "Transition", t_label, t_cross, Some(trans_preview));
 
-            let tr_id = id("alab-open-transition");
-            let tr_h = hover(ui, tr_id);
-            let trans_preview = transition_picture::picture(ui, id("alab-trans-pic"), t_overlap, t_cross).w_full().h_full();
-            let tr_card = bento_card_frame(
-                tr_id,
-                tr_h,
-                t_cross,
-                BentoMotif::Arcs,
-                MOTIF_SAGE,
-                col()
-                    .w_full()
-                    .min_h(168.0)
-                    .p(16.0)
-                    .gap(12.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("shuffle"))
-                            .child(
-                                row()
-                                    .gap(7.0)
-                                    .align_center()
-                                    .child_if(t_cross, || div().size(6.0, 6.0).radius(3.0).bg(GREEN))
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(52.0)
-                            .radius(10.0)
-                            .bg(Color::hex(0x121215))
-                            .stroke(1.0, BORDER_SUBTLE)
-                            .px(8.0)
-                            .py(6.0)
-                            .child(trans_preview),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Transition", bold(15.0, TEXT).lines(1)))
-                            .child(text(t_label, font(12.0, TEXT_SECONDARY).lines(1))),
-                    ),
-            );
-
-            let q_id = id("alab-open-quality");
-            let q_h = hover(ui, q_id);
-            let q_card = bento_card_frame(
-                q_id,
-                q_h,
-                false,
-                BentoMotif::Blocks,
-                MOTIF_AMBER,
-                col()
-                    .w_full()
-                    .min_h(118.0)
-                    .p(16.0)
-                    .gap(14.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("sparkles"))
-                            .child(
-                                row()
-                                    .gap(8.0)
-                                    .align_center()
-                                    .child(
-                                        row()
-                                            .px(10.0)
-                                            .py(3.0)
-                                            .radius(999.0)
-                                            .bg(PILL_ACTIVE)
-                                            .stroke(1.0, BORDER_SUBTLE)
-                                            .child(text(quality_label, bold(11.5, TEXT))),
-                                    )
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Audio Quality", bold(15.0, TEXT).lines(1)))
-                            .child(text(quality_sub, font(12.0, TEXT_SECONDARY).lines(1))),
-                    ),
-            );
-
-            let (norm_card, flip_norm) = bento_toggle_card(
-                ui,
-                id("alab-norm-toggle"),
-                "volume",
-                "Even out songs",
-                if shell.settings.normalize_volume { "Loudness normalised" } else { "Original dynamics" },
-                shell.settings.normalize_volume,
-                BentoMotif::Pills,
-                MOTIF_PLUM,
-            );
-            if flip_norm {
-                shell.settings.normalize_volume = !shell.settings.normalize_volume;
-                *dirty = true;
-            }
-
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(page_title("Audio Lab"))
-                .child(bento_row(shell.phone, eq_card, tr_card))
-                .child(bento_row(shell.phone, q_card, norm_card))
+            col().w_full().gap(12.0).child(page_title("Audio Lab")).child(eq_card).child(q_card).child(trans_card)
         }
     }
+}
+
+fn lab_hub_card<'a>(
+    ui: &mut Ui,
+    card_id: Id,
+    badge_icon: &'static str,
+    title: &'static str,
+    subtitle: impl Into<std::borrow::Cow<'a, str>>,
+    active_dot: bool,
+    preview: Option<El<'a>>,
+) -> El<'a> {
+    let h = hover(ui, card_id);
+    row()
+        .id(card_id)
+        .w_full()
+        .pad(16.0, 18.0, 16.0, 18.0)
+        .gap(14.0)
+        .radius(26.0)
+        .bg(Color::rgba(31.0 / 255.0 + 0.04 * h, 31.0 / 255.0 + 0.04 * h, 31.0 / 255.0 + 0.04 * h, 1.0))
+        .child(light_badge(badge_icon))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    row()
+                        .gap(7.0)
+                        .align_center()
+                        .child(text(title, bold(15.5, TEXT)))
+                        .child_if(active_dot, || div().size(7.0, 7.0).radius(3.5).bg(GREEN)),
+                )
+                .child(text(subtitle.into(), font(12.5, TEXT_SECONDARY))),
+        )
+        .child_opt(preview)
+        .child(icon("chevron", 15.0, TEXT_SECONDARY))
 }
 
 fn render_transition_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
@@ -1260,48 +957,12 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         format!("{:+.2}s", offset_s)
     };
     let (r_offset, offset_changed) = slider_row(ui, id("np-ly-offset"), "Lyrics timing offset", offset_label, offset_s, -5.0, 5.0, 0.05);
-    let (r_rom, f_rom) = bento_toggle_card(
-        ui,
-        id("np-ly-rom"),
-        "lyrics",
-        "Romanise lyrics",
-        if romanize { "Phonetic readings" } else { "Original script" },
-        romanize,
-        BentoMotif::Pills,
-        MOTIF_SAGE,
-    );
+    let (r_rom, f_rom) = toggle_row(ui, id("np-ly-rom"), Some("lyrics"), "Romanise lyrics", romanize);
     let hangul = super::settings_prefs::hangul_readings(&shell.settings);
     let (r_hangul, f_hangul) = toggle_row(ui, id("np-ly-hangul"), Some("lyrics"), "Readings in Hangul (Japanese, Chinese)", hangul);
-    let (r_blur, f_blur) = bento_toggle_card(
-        ui,
-        id("np-ly-blur"),
-        "expand",
-        "Distance blur",
-        if shell.settings.lyrics_blur { "Soft focus (<= 2.4px)" } else { "Sharp lyrics" },
-        shell.settings.lyrics_blur,
-        BentoMotif::Arcs,
-        MOTIF_SLATE,
-    );
-    let (r_bloom, f_bloom) = bento_toggle_card(
-        ui,
-        id("np-ly-bloom"),
-        "sparkles",
-        "High quality bloom",
-        if high_bloom { "Active lyric glow" } else { "Minimal text" },
-        high_bloom,
-        BentoMotif::Blocks,
-        MOTIF_ROSE,
-    );
-    let (r_cov, f_cov) = bento_toggle_card(
-        ui,
-        id("np-anim-cov"),
-        "album",
-        "Animated covers",
-        if anim_covers { "Apple Music motion" } else { "Static covers" },
-        anim_covers,
-        BentoMotif::Grid,
-        MOTIF_AMBER,
-    );
+    let (r_blur, f_blur) = toggle_row(ui, id("np-ly-blur"), Some("expand"), "Distance blur", shell.settings.lyrics_blur);
+    let (r_bloom, f_bloom) = toggle_row(ui, id("np-ly-bloom"), Some("sparkles"), "High quality bloom", high_bloom);
+    let (r_cov, f_cov) = toggle_row(ui, id("np-anim-cov"), Some("album"), "Apple Music animated covers", anim_covers);
     let hq_cov = pref_bool(&shell.settings, &["nowPlaying", "canvasBestQuality"], true);
     let (r_hq, f_hq) = toggle_row(ui, id("np-anim-hq"), Some("expand"), "High quality animated covers", hq_cov);
     let yt_vid = pref_bool(&shell.settings, &["nowPlaying", "ytVideoBackground"], false);
@@ -1383,22 +1044,25 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .child(page_title("Now playing"))
         .child(section_title("Player style"))
         .child(style)
-        .child(section_title("Lyrics & Artwork"))
-        .child(
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(bento_row(shell.phone, r_blur, r_bloom))
-                .child(bento_row(shell.phone, r_rom, r_cov)),
-        )
-        .child(section_title("Fine-tuning"))
+        .child(section_title("Lyrics"))
         .child(
             card_group()
                 .child(r_size)
                 .child(row_divider())
                 .child(r_offset)
-                .child_if(romanize, row_divider)
+                .child(row_divider())
+                .child(r_rom)
+                .child_if(romanize, || row_divider())
                 .child_if(romanize, || r_hangul)
+                .child(row_divider())
+                .child(r_blur)
+                .child(row_divider())
+                .child(r_bloom),
+        )
+        .child(section_title("Artwork"))
+        .child(
+            card_group()
+                .child(r_cov)
                 .child_if(anim_covers, row_divider)
                 .child_if(anim_covers, || r_hq)
                 .child(row_divider())
@@ -1406,38 +1070,171 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
                 .child_if(anim_covers || yt_vid, row_divider)
                 .child_if(anim_covers || yt_vid, || r_cbg),
         )
+        .child(section_title("External display"))
+        .child(external_display_section(shell, ui, dirty))
 }
 
-// square card or edge to edge, each card a tiny full player drawn with the playing song's cover
+fn external_display_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    use crate::display::{DisplayCommand, DisplayMode};
+
+    let open = shell.display.open;
+    let mode = shell.display.mode;
+    let selected = shell.display.selected_monitor.clone();
+    let monitors = shell.display.monitors.clone();
+    let active_label = shell.display.active_monitor_label();
+    let last_error = shell.display.last_error.clone();
+
+    let toggle_btn = id("np-disp-toggle");
+    if ui.clicked(toggle_btn) {
+        shell.display.request(DisplayCommand::Toggle);
+    }
+    let reset_btn = id("np-disp-reset");
+    if ui.clicked(reset_btn) {
+        shell.display.request(DisplayCommand::ResetBounds);
+        *dirty = true;
+    }
+
+    let status_sub = if open {
+        match (shell.display.fullscreen, active_label) {
+            (true, Some(m)) => format!("Open · Fullscreen · {m}"),
+            (false, Some(m)) => format!("Open · Windowed · {m}"),
+            (true, None) => "Open · Fullscreen".to_string(),
+            (false, None) => "Open · Windowed".to_string(),
+        }
+    } else if let Some(err) = last_error {
+        err
+    } else {
+        "Read-only window for song info & synced lyrics".to_string()
+    };
+
+    let status_row = row()
+        .w_full()
+        .px(18.0)
+        .py(14.0)
+        .gap(12.0)
+        .align_center()
+        .justify_between()
+        .child(
+            row()
+                .gap(12.0)
+                .align_center()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(icon("display", 17.0, if open { GREEN } else { TEXT_SECONDARY }))
+                .child(
+                    col()
+                        .gap(2.0)
+                        .min_w(0.0)
+                        .child(text("Display window", bold(14.0, TEXT)))
+                        .child(text(status_sub, font(12.0, TEXT_SECONDARY).lines(1))),
+                ),
+        )
+        .child(action_pill(
+            ui,
+            toggle_btn,
+            if open { "Close display" } else { "Open display" },
+            open,
+            !open,
+        ));
+
+    let mut mode_pills = row().gap(6.0);
+    for (idx, (m_opt, label)) in [(DisplayMode::Windowed, "Windowed"), (DisplayMode::Fullscreen, "Fullscreen")].into_iter().enumerate() {
+        let me = id_at("np-disp-mode", idx);
+        if ui.clicked(me) && m_opt != mode {
+            shell.display.mode = m_opt;
+            shell.display.save_prefs(&mut shell.settings);
+            shell.display.request(DisplayCommand::SetMode(m_opt));
+            *dirty = true;
+        }
+        mode_pills = mode_pills.child(action_pill(ui, me, label, false, m_opt == mode));
+    }
+    let mode_row = row()
+        .w_full()
+        .min_h(52.0)
+        .px(18.0)
+        .py(10.0)
+        .gap(12.0)
+        .align_center()
+        .justify_between()
+        .child(text("Window mode", bold(13.5, TEXT)).grow(1.0).min_w(0.0))
+        .child(mode_pills);
+
+    let mut monitor_options: Vec<(Option<String>, String)> = vec![(None, "Auto (Primary)".to_string())];
+    for m in &monitors {
+        monitor_options.push((Some(m.id.clone()), m.label()));
+    }
+    let mut mon_pills = row().gap(6.0).wrap();
+    for (idx, (target_id, label)) in monitor_options.into_iter().enumerate() {
+        let me = id_at("np-disp-mon", idx);
+        let active = selected == target_id;
+        if ui.clicked(me) && !active {
+            shell.display.selected_monitor = target_id.clone();
+            shell.display.save_prefs(&mut shell.settings);
+            shell.display.request(DisplayCommand::SelectMonitor(target_id));
+            *dirty = true;
+        }
+        mon_pills = mon_pills.child(action_pill(ui, me, label, false, active));
+    }
+    let mon_row = col()
+        .w_full()
+        .px(18.0)
+        .py(12.0)
+        .gap(10.0)
+        .child(text("Target monitor", bold(13.5, TEXT)))
+        .child(mon_pills);
+
+    let has_bounds = shell.display.bounds.x.is_some() || shell.display.bounds.y.is_some();
+    let reset_row = row()
+        .w_full()
+        .px(18.0)
+        .py(12.0)
+        .align_center()
+        .justify_between()
+        .child(text("Window position", font(13.5, TEXT_SECONDARY)))
+        .child(action_pill(ui, reset_btn, "Reset position", false, false));
+
+    card_group()
+        .child(status_row)
+        .child(row_divider())
+        .child(mode_row)
+        .child(row_divider())
+        .child(mon_row)
+        .child_if(has_bounds, row_divider)
+        .child_if(has_bounds, || reset_row)
+}
+
+// edge to edge or square, each card a tiny full player drawn with the playing song's cover
 fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let square = square_player(&shell.settings);
     let url = shell.current.as_ref().map(|s| s.thumbnail.clone()).unwrap_or_default();
     let cover = shell.images.get(&shell.backend, &url, 96.0, 96.0, 2.0);
-    let styles = [
-        ("square", "Square", true, BentoMotif::Blocks, MOTIF_SLATE),
-        ("edge", "Edge to edge", false, BentoMotif::Arcs, MOTIF_PLUM),
-    ];
-    let mut cards: Vec<El<'a>> = Vec::with_capacity(2);
-    for (i, (key, label, is_square, motif, tint)) in styles.into_iter().enumerate() {
+    let styles = [("edge", "Edge to edge", false), ("square", "Square", true)];
+    let mut cards = row().w_full().gap(10.0);
+    for (i, (key, label, is_square)) in styles.into_iter().enumerate() {
         let me = id_at("np-style", i);
         if ui.clicked(me) && square != is_square {
-            set_pref(&mut shell.settings, &["nowPlaying", "squarePlayer"], json!(is_square));
             set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(key));
             *dirty = true;
         }
         let picked = square == is_square;
         let h = hover(ui, me);
+        let lit = ui.flag(crate::ui::sub(me, 3), picked, 0.3);
         let picture = paint(move |p: &mut Painter<'_>, r: Rect| style_picture(p, r, is_square, cover)).w_full().h(84.0);
-        let body = col()
-            .w_full()
-            .p(14.0)
-            .gap(10.0)
-            .child(picture)
-            .child(row().justify_between().align_center().child(text(label, bold(14.0, TEXT))).child_if(picked, || icon("check", 15.0, TEXT)));
-        cards.push(bento_card_frame(me, h, picked, motif, tint, body));
+        cards = cards.child(
+            col()
+                .id(me)
+                .grow(1.0)
+                .min_w(0.0)
+                .p(14.0)
+                .gap(10.0)
+                .radius(24.0)
+                .bg(CARD_BG.lerp(Color::hex(0x2a2a2a), h.max(lit * 0.6)))
+                .stroke(1.5, Color::WHITE.with_alpha(0.5 * lit))
+                .child(picture)
+                .child(row().justify_between().align_center().child(text(label, bold(14.0, TEXT))).child_if(picked, || icon("check", 15.0, TEXT))),
+        );
     }
-    let mut it = cards.into_iter();
-    bento_row(shell.phone, it.next().unwrap(), it.next().unwrap())
+    cards
 }
 
 // the cover on the left either filling its half and fading into the wash or as a small rounded square, and lyric lines on the right
@@ -1556,61 +1353,15 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let blur = blur_enabled(&shell.settings);
     let el_blur = element_blur_enabled(&shell.settings);
     let anim = animations_enabled(&shell.settings);
-    let sq = square_player(&shell.settings);
-    let amb = shell.settings.animated_backgrounds;
-
-    let (c_sq, f_sq) = bento_toggle_card(
-        ui,
-        id("ap-square"),
-        "album",
-        "Square player",
-        if sq { "16px cover card" } else { "Edge dissolve" },
-        sq,
-        BentoMotif::Blocks,
-        MOTIF_SLATE,
-    );
-    let (c_blur, f_blur) = bento_toggle_card(
-        ui,
-        id("ap-blur"),
-        "expand",
-        "Blur",
-        if blur { "Frosted glass (18px)" } else { "Solid matte" },
-        blur,
-        BentoMotif::Arcs,
-        MOTIF_SAGE,
-    );
-    let (c_anim, f_anim) = bento_toggle_card(
-        ui,
-        id("ap-anim"),
-        "play",
-        "Animations",
-        if anim { "Springs & motion" } else { "Reduced motion" },
-        anim,
-        BentoMotif::Pills,
-        MOTIF_PLUM,
-    );
-    let (c_amb, f_amb) = bento_toggle_card(
-        ui,
-        id("ap-amb"),
-        "sparkles",
-        "Ambient backdrop",
-        if amb { "Animated wash" } else { "Static backdrop" },
-        amb,
-        BentoMotif::Grid,
-        MOTIF_AMBER,
-    );
 
     let (r_rad, rad_changed) = slider_row(ui, id("ap-rad"), "Cover rounding", format!("{} px", cover_r.round() as i32), cover_r, 0.0, 24.0, 2.0);
+    let (r_hero, f_hero) = toggle_row(ui, id("ap-hero"), Some("home"), "Auto-advance Home hero", shell.settings.hero_auto_turn);
+    let (r_amb, f_amb) = toggle_row(ui, id("ap-amb"), Some("sparkles"), "Animated ambient backdrop", shell.settings.animated_backgrounds);
+    let (r_blur, f_blur) = toggle_row(ui, id("ap-blur"), Some("expand"), "Blur", blur);
     let r_bq = blur_quality_row(shell, ui, dirty);
     let (r_eb, f_eb) = toggle_row(ui, id("ap-eb"), Some("lyrics"), "Soft blur on lyrics & sections", el_blur);
-    let (r_hero, f_hero) = toggle_row(ui, id("ap-hero"), Some("home"), "Auto-advance Home hero", shell.settings.hero_auto_turn);
+    let (r_anim, f_anim) = toggle_row(ui, id("ap-anim"), Some("play"), "Animations", anim);
 
-    if f_sq {
-        let next = !sq;
-        set_pref(&mut shell.settings, &["nowPlaying", "squarePlayer"], json!(next));
-        set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(if next { "square" } else { "edge" }));
-        *dirty = true;
-    }
     if let Some(v) = rad_changed {
         set_pref(&mut shell.settings, &["appearance", "coverRadius"], json!(v));
         *dirty = true;
@@ -1639,15 +1390,9 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     col()
         .w_full()
         .child(page_title("Customisation"))
-        .child(
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(bento_row(shell.phone, c_sq, c_blur))
-                .child(bento_row(shell.phone, c_anim, c_amb)),
-        )
-        .child(section_title("Fine-tuning"))
-        .child(card_group().child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
+        .child(card_group().child(r_rad).child(row_divider()).child(r_hero).child(row_divider()).child(r_amb))
+        .child(section_title("Effects & Motion"))
+        .child(card_group().child(r_blur).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_anim))
 }
 
 // the app's language: the computer's own, or english or korean whatever the computer uses

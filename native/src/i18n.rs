@@ -845,6 +845,20 @@ const KO: &[(&str, &str)] = &[
     ("Hide Mochy", "Mochy 숨기기"),
     ("Quit Mochy", "Mochy 종료"),
     ("Quit", "종료"),
+    // external display
+    ("External display", "외부 디스플레이"),
+    ("Display window", "디스플레이 창"),
+    ("Open display", "디스플레이 열기"),
+    ("Close display", "디스플레이 닫기"),
+    ("Window mode", "창 모드"),
+    ("Windowed", "일반 창"),
+    ("Fullscreen", "전체 화면"),
+    ("Target monitor", "대상 모니터"),
+    ("Auto (Primary)", "자동 (주 모니터)"),
+    ("Window position", "창 위치"),
+    ("Reset position", "위치 초기화"),
+    ("Read-only window for song info & synced lyrics", "곡 정보와 실시간 가사를 표시하는 읽기 전용 창"),
+    ("Loading", "불러오는 중"),
 ];
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use crate::ui::{col, id, sub, text, El, Ui};
 use crate::widgets::{bounce, hover};
 
 // the card's rounded corners, its share of the room left of the lyrics, and how much of the window's height it may take
-const RADIUS: f32 = 16.0;
+const RADIUS: f32 = 12.0;
 const SIDE_FRAC: f32 = 0.6;
 const HEIGHT_FRAC: f32 = 0.5;
 
@@ -20,13 +20,13 @@ const TRANSPORT_H: f32 = 66.0;
 const MARGIN: f32 = 22.0;
 
 // a little shade over the whole wash, since nothing darkens the lyrics side the way the edge to edge look's panel does
-const SHADE: f32 = 0.24;
+const SHADE: f32 = 0.12;
 
 // where the card sits for a window, worked out once a frame before anything is drawn
 pub(super) struct Card {
-    x: f32,
-    y: f32,
-    side: f32,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) side: f32,
     // how far the card rises when the transport shows and would otherwise run off the bottom
     lift_room: f32,
 }
@@ -58,7 +58,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let still = cover_fade::cover(ui, id("fp-cover"), url, anim, |u| shell.images.get(&shell.backend, u, side, side, s));
     let live = shell.yt_video_image.or(shell.canvas_image);
     let live_fade = ui.flag(sub(id("fp-canvas-fade"), song), live.is_some(), if anim { 0.45 } else { 0.0 });
-    scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.45));
+    scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.42));
     if still.gap() > 0.001 && live_fade < 0.999 {
         scene.fill(rect, RADIUS, SURFACE);
     }
@@ -68,7 +68,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     if let Some(cv) = live.filter(|_| live_fade > 0.001) {
         scene.image(cv, rect, RADIUS, live_fade);
     }
-    scene.stroke(rect, RADIUS, 1.0, Color::WHITE.with_alpha(0.10));
+    scene.stroke(rect, RADIUS, 0.75, Color::WHITE.with_alpha(0.08));
 
     let top = rect.bottom() + INFO_GAP;
     let info = info(shell, ui, side, controls_vis);

@@ -127,6 +127,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "High quality animated covers", keywords: "sharpest best quality hd animated covers motion canvas", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "YouTube video background", keywords: "youtube video music video cover mv", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "External display", keywords: "display window monitor fullscreen second screen lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Language", keywords: "language korean english 한국어 언어", cat: Category::Behavior, sub: None },
@@ -307,9 +308,9 @@ pub(crate) fn romanize_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "romanizeLyrics"], true)
 }
 
-// the full player's cover as a square card with softly fading lyrics, hardcoded default unless toggled off
+// the full player's cover as a square card with softly fading lyrics, instead of the edge to edge cover melting into the wash
 pub(crate) fn square_player(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "squarePlayer"], true)
+    pref_str(s, &["nowPlaying", "playerStyle"], "edge") == "square"
 }
 
 // covers move unless they're switched off or data saver is on, the way the phone keeps them still to save data
@@ -499,15 +500,5 @@ mod tests {
         assert_eq!(num.len(), 11);
         assert!(num.chars().all(|c| c.is_ascii_digit()));
         assert!(!ensure_profile_card_meta(&mut s));
-    }
-
-    #[test]
-    fn square_player_defaults_to_true_even_with_legacy_edge_pref() {
-        let mut s = AppSettings::default();
-        assert!(square_player(&s));
-        set_pref(&mut s, &["nowPlaying", "playerStyle"], json!("edge"));
-        assert!(square_player(&s));
-        set_pref(&mut s, &["nowPlaying", "squarePlayer"], json!(false));
-        assert!(!square_player(&s));
     }
 }

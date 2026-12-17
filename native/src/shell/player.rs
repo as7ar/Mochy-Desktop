@@ -2,10 +2,10 @@
 
 use super::cover_fade;
 use super::player_square::{self, Card};
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled, square_player};
+use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT};
+use crate::theme::{bold, font, TEXT};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, row, sub, text, Curve, El, Id, Ui};
 use crate::video::VideoEdgeColors;
@@ -311,7 +311,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             gap: size * 0.78,
             pad: (h * 0.20, pad_right, h * 0.54, 12.0),
             follow_at: if square { 0.42 } else { 0.34 },
-            blur_step: size * 0.055,
+            blur_step: size * 0.095,
             blur_enabled: shell.settings.lyrics_blur && element_blur_enabled(&shell.settings),
             high_bloom: high_bloom_enabled(&shell.settings),
             romanize: romanize_enabled(&shell.settings),
@@ -335,14 +335,13 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
 
     // close and real os fullscreen buttons softly dim until hovered, sitting top-left over the cover on windows and linux so top-right stays clear for window controls
     let corner_alpha = 0.28 + 0.72 * corner_vis;
-    let glass_on = blur_enabled(&shell.settings);
-    let close = top_disc(ui, id("fp-close"), "close", false, glass_on);
+    let close = top_disc(ui, id("fp-close"), "close", false);
     let can_fullscreen = !crate::system::MOBILE;
     if shell.mac {
         let top_bar = row()
             .gap(10.0)
             .opacity(corner_alpha)
-            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on))
+            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen))
             .child(close);
         ui.render(scene, text_system, top_bar, Rect::new(w - 82.0 - 24.0, 24.0, 82.0, 36.0));
     } else if can_fullscreen {
@@ -350,14 +349,14 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             .gap(10.0)
             .opacity(corner_alpha)
             .child(close)
-            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen, glass_on));
+            .child(top_disc(ui, id("fp-fullscreen"), "expand", shell.fullscreen));
         ui.render(scene, text_system, top_bar, Rect::new(24.0, 24.0, 82.0, 36.0));
     } else {
         ui.render(scene, text_system, close.opacity(corner_alpha), Rect::new(24.0, 24.0, 36.0, 36.0));
     }
     // while a phone is steered the speaker moves the phone's volume, and hides for an older phone that doesn't say its volume
     let speaker = shell.steered().is_none_or(|r| r.volume.is_some()).then(|| volume::control(shell, ui, anim));
-    let corner = corner_buttons(shell, ui, speaker, glass_on).opacity(corner_alpha);
+    let corner = corner_buttons(shell, ui, speaker).opacity(corner_alpha);
     ui.render(scene, text_system, corner, Rect::new(w - 220.0, h - 24.0 - CORNER_HEIGHT, 196.0, CORNER_HEIGHT));
 }
 
@@ -481,36 +480,26 @@ pub(super) fn wash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, w: f32, h:
     }
 }
 
-// round frosted glass disc over full-player backdrop
-fn top_disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool, glass_on: bool) -> El<'a> {
+// round button that stays readable over both bright covers and dark washes
+pub(super) fn top_disc<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool) -> El<'a> {
     let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.92);
-    let bg = if active {
-        ACCENT
-    } else if glass_on {
-        GLASS_TINT.lerp(Color::WHITE, 0.08 * lit)
-    } else {
-        SURFACE.lerp(SURFACE_HOVER, lit)
-    };
-    let fg = if active { ACCENT_INK } else { TEXT };
-    let mut disc = row()
+    let press = bounce(ui, me, 1.06, 0.92);
+    let bg = if active { Color::WHITE.with_alpha(0.92) } else { Color::BLACK.with_alpha(0.32).lerp(Color::WHITE.with_alpha(0.24), lit) };
+    let fg = if active { Color::BLACK } else { Color::WHITE.with_alpha(0.88 + 0.12 * lit) };
+    row()
         .id(me)
         .size(36.0, 36.0)
         .radius(18.0)
         .center()
         .no_shrink()
         .bg(bg)
-        .stroke(1.0, if active { Color::TRANSPARENT } else { BORDER_GLASS })
+        .stroke(0.75, Color::WHITE.with_alpha(if active { 0.0 } else { 0.12 + 0.1 * lit }))
         .scale(press)
-        .child(icon(glyph, 15.0, fg));
-    if glass_on && !active {
-        disc = disc.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
-    disc
+        .child(icon(glyph, 15.0, fg))
 }
 
 // the moving cover's soft copy flipped across the cover's right edge, laid out like the column (square over a flipped stretch), one ramped quad each and no layer
-fn draw_mirror(scene: &mut Scene, soft: ImageId, cw: f32, sq: f32, w: f32, h: f32, alpha: f32) {
+pub(super) fn draw_mirror(scene: &mut Scene, soft: ImageId, cw: f32, sq: f32, w: f32, h: f32, alpha: f32) {
     if alpha <= 0.002 {
         return;
     }
@@ -645,34 +634,23 @@ pub(super) fn round_button<'a>(ui: &mut Ui, me: Id, glyph: El<'a>, size: f32) ->
 }
 
 // the volume on top, then the lyrics source and more buttons, and the queue button below, in the bottom right corner
-fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass_on: bool) -> El<'a> {
+fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>) -> El<'a> {
     let more = id("fp-more");
     let queue = id("fp-queue");
     let source = id("fp-lyrics-src");
+    let ext_display = id("fp-display");
     let disc = |ui: &mut Ui, me, name: &'static str, on: bool| {
         let lit = hover(ui, me);
-        let press = bounce(ui, me, 1.0, 0.92);
-        let bg = if on {
-            ACCENT
-        } else if glass_on {
-            GLASS_TINT.lerp(Color::WHITE, 0.08 * lit)
-        } else {
-            SURFACE.lerp(SURFACE_HOVER, lit)
-        };
-        let mut el = row()
+        let press = bounce(ui, me, 1.06, 0.92);
+        row()
             .id(me)
             .size(36.0, 36.0)
             .radius(18.0)
             .center()
             .no_shrink()
-            .bg(bg)
-            .stroke(1.0, if on { Color::TRANSPARENT } else { BORDER_GLASS })
+            .bg(Color::WHITE.with_alpha(if on { 0.9 } else { 0.18 + 0.1 * lit }))
             .scale(press)
-            .child(icon(name, 15.0, if on { ACCENT_INK } else { TEXT }));
-        if glass_on && !on {
-            el = el.glass(GLASS_BLUR, GLASS_SATURATION);
-        }
-        el
+            .child(icon(name, 15.0, if on { Color::BLACK } else { Color::WHITE }))
     };
     let sleep_badge = shell.sleep_timer.badge();
     let sleep_id = id("fp-sleep-badge");
@@ -701,6 +679,7 @@ fn corner_buttons<'a>(shell: &Shell, ui: &mut Ui, speaker: Option<El<'a>>, glass
         buttons = buttons.child(speaker);
     }
     buttons
+        .child(disc(ui, ext_display, "display", shell.display.open))
         .child(disc(ui, source, "lyrics", shell.lyrics_menu.is_some()))
         .child(disc(ui, more, "more", shell.sheet.is_open()))
         .child(row().gap(10.0).align_center().child(text("Queue", bold(15.0, Color::WHITE.with_alpha(0.7)))).child(disc(ui, queue, "queue", shell.queue_open)))

@@ -3,6 +3,7 @@
 mod audio;
 mod backend;
 mod canvas;
+mod display;
 mod firewall;
 mod gfx;
 mod i18n;
@@ -83,8 +84,8 @@ const FLING_STOP: f32 = 24.0;
 // a finger resting this long before it lifts means the list should stay put instead of gliding
 const FLING_HOLD: Duration = Duration::from_millis(70);
 
-// the strip along the top that drags the window anywhere no button sits
-const DRAG_STRIP: f32 = 44.0;
+// the strip along the top that drags the window anywhere no button sits, covering the full height of the floating pill
+const DRAG_STRIP: f32 = 76.0;
 
 // the keyboard's play, pause, stop and skip keys, as the shell's shortcut names
 fn media_shortcut(key: &Key) -> Option<&'static str> {
@@ -275,6 +276,7 @@ struct Running {
     close_requested: bool,
     #[cfg(any(target_os = "linux", windows))]
     tray: TrayWindow,
+    display_win: Option<DisplayWindow>,
     // the finger on the glass on a touch screen, how fast a flicked list is still gliding, and whether the pointer goes once the finger's gone
     finger: Option<Finger>,
     fling: Option<(f32, f32)>,
@@ -285,6 +287,38 @@ struct Running {
     // tells macos the app is busy while music plays, so a hidden window isn't put to sleep
     #[cfg(target_os = "macos")]
     awake: mac_activity::Awake,
+}
+
+
+struct DisplayWindow {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    ui: ui::Ui,
+    scene: gfx::Scene,
+    last_frame: Instant,
+    focused: bool,
+    minimized: bool,
+    os_occluded: bool,
+    surface_occluded: bool,
+    dirty: bool,
+    next_wake: Option<Instant>,
+    redraw_pending_since: Option<Instant>,
+    frame_stalled: bool,
+    edge: Option<ResizeDirection>,
+    chrome_pressed: Option<(Instant, (f32, f32))>,
+    modifiers: ModifiersState,
+}
+
+impl DisplayWindow {
+    fn is_hidden(&self) -> bool {
+        self.os_occluded || self.surface_occluded || self.minimized || self.frame_stalled
+    }
+
+    fn queue_redraw(&mut self) {
+        self.redraw_pending_since.get_or_insert_with(Instant::now);
+        self.window.request_redraw();
+    }
 }
 
 // the window hidden to the tray, and its size and maximised state for bringing it back the way it was
@@ -327,7 +361,10 @@ impl ApplicationHandler for App {
             }
         });
         match Running::open(event_loop, wake, &self.gpu_prefs) {
-            Ok(r) => self.running = Some(r),
+            Ok(mut r) => {
+                r.sync_display_monitors(event_loop);
+                self.running = Some(r);
+            }
             Err(e) => {
                 diag::fatal(&e);
                 event_loop.exit();
@@ -343,12 +380,17 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.running else { return };
+        if r.display_win.as_ref().is_some_and(|d| d.window.id() == id) {
+            r.display_window_event(event_loop, event);
+            return;
+        }
         // events still queued for a window the tray destroyed are dropped
         let Some(window) = r.window.clone().filter(|w| w.id() == id) else { return };
         let scale = window.scale_factor();
         match event {
             WindowEvent::CloseRequested => {
                 if !r.close_to_tray() {
+                    r.close_display_window();
                     event_loop.exit();
                 }
             }
@@ -614,6 +656,12 @@ impl ApplicationHandler for App {
             if !r.is_hidden() {
                 r.queue_redraw();
             }
+            if let Some(dw) = &mut r.display_win {
+                dw.dirty = true;
+                if !dw.is_hidden() {
+                    dw.queue_redraw();
+                }
+            }
         }
     }
 
@@ -621,9 +669,12 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(r) = &mut self.running else { return };
         if r.close_requested {
+            r.close_display_window();
             event_loop.exit();
             return;
         }
+        r.sync_display_monitors(event_loop);
+        r.apply_display_command(event_loop);
         #[cfg(target_os = "macos")]
         r.awake.set(r.shell.playing());
         let now = Instant::now();
@@ -641,12 +692,27 @@ impl ApplicationHandler for App {
             r.show_window(event_loop, token);
         }
         if r.is_hidden() {
+            // if the external display window is open and visible, keep it animating and pumping backend replies even while main window is hidden/minimized
+            if r.is_display_visible() {
+                let disp_wake = r.schedule_display_wait(now);
+                let mut soonest = disp_wake;
+                if let Some(at) = r.display_win.as_ref().and_then(|d| d.redraw_pending_since).filter(|_| cfg!(target_os = "linux")) {
+                    let stall_at = at + FRAME_STALL;
+                    soonest = Some(soonest.map_or(stall_at, |s| s.min(stall_at)));
+                }
+                match soonest {
+                    Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+                    None => event_loop.set_control_flow(ControlFlow::Wait),
+                }
+                return;
+            }
             // nothing is drawn, but backend replies and playback keep moving while hidden
             if r.dirty || (r.shell.needs_background() && r.next_background.is_none_or(|at| now >= at)) {
                 r.dirty = false;
                 r.shell.background(r.started.elapsed().as_secs_f32());
                 r.apply_window_request();
                 if r.close_requested {
+                    r.close_display_window();
                     event_loop.exit();
                     return;
                 }
@@ -727,6 +793,14 @@ impl ApplicationHandler for App {
         }
         if let Some(at) = r.next_idle_sweep {
             push(at);
+        }
+        if r.is_display_visible() {
+            if let Some(at) = r.schedule_display_wait(now) {
+                push(at);
+            }
+            if let Some(at) = r.display_win.as_ref().and_then(|d| d.redraw_pending_since).filter(|_| cfg!(target_os = "linux")) {
+                push(at + FRAME_STALL);
+            }
         }
         match soonest {
             Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
@@ -814,6 +888,7 @@ impl Running {
             close_requested: false,
             #[cfg(any(target_os = "linux", windows))]
             tray: TrayWindow::default(),
+            display_win: None,
             finger: None,
             fling: None,
             lift_pointer: false,
@@ -822,6 +897,574 @@ impl Running {
             #[cfg(target_os = "macos")]
             awake: mac_activity::Awake::default(),
         })
+    }
+
+
+    fn schedule_display_wait(&mut self, now: Instant) -> Option<Instant> {
+        let dw = self.display_win.as_mut()?;
+        if dw.is_hidden() {
+            return None;
+        }
+        if cfg!(target_os = "linux")
+            && !dw.frame_stalled
+            && dw.redraw_pending_since.is_some_and(|at| now.saturating_duration_since(at) >= FRAME_STALL)
+        {
+            dw.frame_stalled = true;
+            return None;
+        }
+        let due = dw.next_wake.is_some_and(|at| now >= at);
+        if dw.dirty || due {
+            dw.dirty = false;
+            dw.next_wake = None;
+            dw.queue_redraw();
+            return cfg!(target_os = "linux")
+                .then(|| dw.redraw_pending_since.map(|at| at + FRAME_STALL))
+                .flatten();
+        }
+        dw.next_wake
+    }
+
+    fn sync_display_monitors(&mut self, event_loop: &ActiveEventLoop) {
+        let primary = event_loop.primary_monitor();
+        let monitors: Vec<display::DisplayMonitor> = event_loop
+            .available_monitors()
+            .enumerate()
+            .map(|(idx, m)| {
+                let pos = m.position();
+                let size = m.size();
+                let name = m.name().unwrap_or_else(|| format!("Display {}", idx + 1));
+                let is_primary = primary.as_ref().is_some_and(|p| p.position() == pos && p.size() == size);
+                display::DisplayMonitor {
+                    id: format!("{name}@{},{}", pos.x, pos.y),
+                    name,
+                    position: (pos.x, pos.y),
+                    size: (size.width, size.height),
+                    scale: m.scale_factor(),
+                    is_primary,
+                }
+            })
+            .collect();
+        self.shell.display.monitors = monitors;
+
+        // if the display window's active monitor was disconnected, safely recover onto the primary monitor
+        if let Some(active_id) = self.shell.display.active_monitor.clone() {
+            if !self.shell.display.is_monitor_connected(&active_id) {
+                self.recover_display_window(event_loop);
+            }
+        }
+    }
+
+    fn recover_display_window(&mut self, event_loop: &ActiveEventLoop) {
+        let target = self.shell.display.resolve_target_monitor().cloned();
+        let handle = find_monitor_handle(event_loop, target.as_ref());
+        let Some(dw) = self.display_win.as_mut() else {
+            self.shell.display.active_monitor = target.map(|m| m.id);
+            return;
+        };
+        if dw.window.fullscreen().is_some() {
+            dw.window.set_fullscreen(Some(Fullscreen::Borderless(handle)));
+        } else if let Some((x, y)) = self.shell.display.safe_window_position(target.as_ref()) {
+            dw.window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+            let _ = dw.window.request_inner_size(winit::dpi::LogicalSize::new(
+                self.shell.display.bounds.width.max(display::MIN_DISPLAY_WIDTH),
+                self.shell.display.bounds.height.max(display::MIN_DISPLAY_HEIGHT),
+            ));
+        }
+        self.shell.display.active_monitor = target.map(|m| m.id);
+        dw.dirty = true;
+        dw.queue_redraw();
+    }
+
+    fn apply_display_command(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(cmd) = self.shell.display.pending.take() else { return };
+        match cmd {
+            display::DisplayCommand::Open => self.open_display_window(event_loop),
+            display::DisplayCommand::Close => self.close_display_window(),
+            display::DisplayCommand::Toggle => {
+                if self.display_win.is_some() {
+                    self.close_display_window();
+                } else {
+                    self.open_display_window(event_loop);
+                }
+            }
+            display::DisplayCommand::SetMode(mode) => {
+                self.shell.display.mode = mode;
+                self.set_display_fullscreen(event_loop, mode == display::DisplayMode::Fullscreen);
+            }
+            display::DisplayCommand::ToggleFullscreen => {
+                let next_fs = self.display_win.as_ref().is_some_and(|d| d.window.fullscreen().is_none());
+                self.shell.display.mode = if next_fs {
+                    display::DisplayMode::Fullscreen
+                } else {
+                    display::DisplayMode::Windowed
+                };
+                self.set_display_fullscreen(event_loop, next_fs);
+                self.shell.save_display_prefs();
+            }
+            display::DisplayCommand::SelectMonitor(mon_id) => {
+                self.shell.display.selected_monitor = mon_id;
+                if self.display_win.is_some() {
+                    self.move_display_to_target_monitor(event_loop);
+                }
+            }
+            display::DisplayCommand::ResetBounds => {
+                self.shell.display.bounds = display::DisplayBounds::default();
+                self.shell.save_display_prefs();
+                if self.display_win.is_some() {
+                    self.move_display_to_target_monitor(event_loop);
+                }
+            }
+        }
+    }
+
+    fn open_display_window(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(dw) = &mut self.display_win {
+            dw.window.set_visible(true);
+            dw.window.set_minimized(false);
+            dw.window.focus_window();
+            dw.dirty = true;
+            dw.queue_redraw();
+            return;
+        }
+        self.sync_display_monitors(event_loop);
+        let target = self.shell.display.resolve_target_monitor().cloned();
+        let target_handle = find_monitor_handle(event_loop, target.as_ref());
+        let bounds = self.shell.display.bounds;
+        let pos = self.shell.display.safe_window_position(target.as_ref());
+
+        let mut attrs = display_window_attributes(bounds, pos);
+        if self.shell.display.mode == display::DisplayMode::Fullscreen {
+            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(target_handle)));
+        }
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                let msg = format!("Couldn't open the display window ({e}).");
+                diag::log(&msg);
+                self.shell.notify_display_error(msg);
+                return;
+            }
+        };
+        #[cfg(target_os = "macos")]
+        style_macos_window(&window);
+
+        let surface = match self.gpu.instance.create_surface(window.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                let msg = format!("Couldn't create the display surface ({e}).");
+                diag::log(&msg);
+                self.shell.notify_display_error(msg);
+                return;
+            }
+        };
+        let caps = surface.get_capabilities(&self.gpu.adapter);
+        let Some(format) = pick_surface_format(&caps) else {
+            let msg = "This display can't be drawn into.".to_string();
+            diag::log(&msg);
+            self.shell.notify_display_error(msg);
+            return;
+        };
+        let color_space = pick_color_space(&caps, format);
+        let alpha_mode = pick_alpha_mode(&caps);
+        let size = surface_size(&window);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: if cfg!(any(target_os = "macos", target_os = "linux")) { 1 } else { 2 },
+            alpha_mode,
+            view_formats: vec![],
+        };
+        configure_surface(&surface, &self.gpu.device, &config);
+
+        self.shell.display.open = true;
+        self.shell.display.fullscreen = window.fullscreen().is_some();
+        self.shell.display.last_error = None;
+        self.shell.display.active_monitor = target.map(|m| m.id);
+        let mut dw = DisplayWindow {
+            window,
+            surface,
+            config,
+            ui: ui::Ui::new(),
+            scene: gfx::Scene::new(),
+            last_frame: Instant::now(),
+            focused: true,
+            minimized: false,
+            os_occluded: false,
+            surface_occluded: false,
+            dirty: true,
+            next_wake: None,
+            redraw_pending_since: None,
+            frame_stalled: false,
+            edge: None,
+            chrome_pressed: None,
+            modifiers: ModifiersState::empty(),
+        };
+        dw.queue_redraw();
+        self.display_win = Some(dw);
+        self.sync_background_state();
+        self.dirty = true;
+    }
+
+    fn close_display_window(&mut self) {
+        if let Some(dw) = self.display_win.take() {
+            if dw.window.fullscreen().is_none() && !dw.window.is_maximized() {
+                if let Ok(pos) = dw.window.outer_position() {
+                    self.shell.display.bounds.x = Some(pos.x);
+                    self.shell.display.bounds.y = Some(pos.y);
+                }
+                let size = dw.window.inner_size();
+                if size.width > 0 && size.height > 0 {
+                    let scale = dw.window.scale_factor();
+                    self.shell.display.bounds.width = ((size.width as f64 / scale).round() as u32).max(display::MIN_DISPLAY_WIDTH);
+                    self.shell.display.bounds.height = ((size.height as f64 / scale).round() as u32).max(display::MIN_DISPLAY_HEIGHT);
+                }
+            }
+            drop(dw);
+        }
+        if self.shell.display.open {
+            self.shell.display.open = false;
+            self.shell.display.fullscreen = false;
+            self.shell.display.active_monitor = None;
+            self.shell.save_display_prefs();
+            self.sync_background_state();
+            self.dirty = true;
+        }
+    }
+
+    fn set_display_fullscreen(&mut self, event_loop: &ActiveEventLoop, fullscreen: bool) {
+        let target = self.shell.display.resolve_target_monitor().cloned();
+        let handle = find_monitor_handle(event_loop, target.as_ref());
+        let Some(dw) = self.display_win.as_mut() else { return };
+        if fullscreen {
+            if dw.window.fullscreen().is_none() {
+                if !dw.window.is_maximized() {
+                    if let Ok(pos) = dw.window.outer_position() {
+                        self.shell.display.bounds.x = Some(pos.x);
+                        self.shell.display.bounds.y = Some(pos.y);
+                    }
+                    let size = dw.window.inner_size();
+                    if size.width > 0 && size.height > 0 {
+                        let scale = dw.window.scale_factor();
+                        self.shell.display.bounds.width = ((size.width as f64 / scale).round() as u32).max(display::MIN_DISPLAY_WIDTH);
+                        self.shell.display.bounds.height = ((size.height as f64 / scale).round() as u32).max(display::MIN_DISPLAY_HEIGHT);
+                    }
+                }
+                dw.window.set_fullscreen(Some(Fullscreen::Borderless(handle)));
+            }
+        } else {
+            dw.window.set_fullscreen(None);
+            if let Some((x, y)) = self.shell.display.safe_window_position(target.as_ref()) {
+                dw.window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+            }
+            let _ = dw.window.request_inner_size(winit::dpi::LogicalSize::new(
+                self.shell.display.bounds.width.max(display::MIN_DISPLAY_WIDTH),
+                self.shell.display.bounds.height.max(display::MIN_DISPLAY_HEIGHT),
+            ));
+        }
+        self.shell.display.fullscreen = dw.window.fullscreen().is_some() || fullscreen;
+        self.shell.display.active_monitor = target.map(|m| m.id);
+        dw.dirty = true;
+        dw.queue_redraw();
+    }
+
+    fn move_display_to_target_monitor(&mut self, event_loop: &ActiveEventLoop) {
+        let target = self.shell.display.resolve_target_monitor().cloned();
+        let handle = find_monitor_handle(event_loop, target.as_ref());
+        let Some(dw) = self.display_win.as_mut() else { return };
+        let was_fs = dw.window.fullscreen().is_some();
+        if was_fs {
+            dw.window.set_fullscreen(None);
+            dw.window.set_fullscreen(Some(Fullscreen::Borderless(handle)));
+        } else if let Some(m) = &target {
+            let cx = m.position.0 + ((m.size.0 as i32 - self.shell.display.bounds.width as i32) / 2).max(0);
+            let cy = m.position.1 + ((m.size.1 as i32 - self.shell.display.bounds.height as i32) / 2).max(0);
+            dw.window.set_outer_position(winit::dpi::PhysicalPosition::new(cx, cy));
+            self.shell.display.bounds.x = Some(cx);
+            self.shell.display.bounds.y = Some(cy);
+        }
+        self.shell.display.active_monitor = target.map(|m| m.id);
+        dw.dirty = true;
+        dw.queue_redraw();
+    }
+
+    fn display_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let Some(dw) = self.display_win.as_mut() else { return };
+        let window = dw.window.clone();
+        let scale = window.scale_factor();
+        match event {
+            WindowEvent::CloseRequested => {
+                self.close_display_window();
+            }
+            WindowEvent::Moved(pos) => {
+                dw.chrome_pressed = None;
+                if window.fullscreen().is_none() && !window.is_maximized() {
+                    self.shell.display.bounds.x = Some(pos.x);
+                    self.shell.display.bounds.y = Some(pos.y);
+                    if let Some(cur) = window.current_monitor() {
+                        let cpos = cur.position();
+                        let name = cur.name().unwrap_or_default();
+                        self.shell.display.active_monitor = Some(format!("{name}@{},{}", cpos.x, cpos.y));
+                    }
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if size.width == 0 || size.height == 0 {
+                    dw.minimized = true;
+                } else {
+                    dw.minimized = window.is_minimized().unwrap_or(false);
+                    dw.surface_occluded = false;
+                    dw.config.width = size.width;
+                    dw.config.height = size.height;
+                    configure_surface(&dw.surface, &self.gpu.device, &dw.config);
+                    if window.fullscreen().is_none() && !window.is_maximized() {
+                        self.shell.display.bounds.width = ((size.width as f64 / scale).round() as u32).max(display::MIN_DISPLAY_WIDTH);
+                        self.shell.display.bounds.height = ((size.height as f64 / scale).round() as u32).max(display::MIN_DISPLAY_HEIGHT);
+                    }
+                    dw.dirty = true;
+                    dw.queue_redraw();
+                }
+                self.sync_background_state();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                let size = surface_size(&window);
+                if size.width > 0 && size.height > 0 {
+                    dw.minimized = window.is_minimized().unwrap_or(false);
+                    dw.surface_occluded = false;
+                    dw.config.width = size.width;
+                    dw.config.height = size.height;
+                    configure_surface(&dw.surface, &self.gpu.device, &dw.config);
+                    dw.dirty = true;
+                    dw.queue_redraw();
+                }
+                self.sync_background_state();
+            }
+            WindowEvent::Occluded(hidden) => {
+                dw.os_occluded = hidden;
+                if !hidden {
+                    dw.surface_occluded = false;
+                    dw.dirty = true;
+                }
+                self.sync_background_state();
+            }
+            WindowEvent::Focused(focused) => {
+                dw.focused = focused;
+                if focused {
+                    dw.surface_occluded = false;
+                    dw.os_occluded = false;
+                    let size = window.inner_size();
+                    if size.width > 0 && size.height > 0 && window.is_minimized() != Some(true) {
+                        dw.minimized = false;
+                    }
+                    dw.dirty = true;
+                }
+                self.sync_background_state();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let (x, y) = ((position.x / scale) as f32, (position.y / scale) as f32);
+                dw.surface_occluded = false;
+                dw.ui.input.moved(x, y);
+                if cfg!(target_os = "macos") || system::MOBILE || window.is_maximized() || window.fullscreen().is_some() {
+                    if dw.edge.take().is_some() {
+                        window.set_cursor(CursorIcon::Default);
+                    }
+                } else {
+                    let size = window.inner_size();
+                    let (w, h) = (size.width as f32 / scale as f32, size.height as f32 / scale as f32);
+                    let (left, right, top, bottom) = (x < RESIZE_EDGE, x > w - RESIZE_EDGE, y < RESIZE_EDGE, y > h - RESIZE_EDGE);
+                    let edge = match (left, right, top, bottom) {
+                        (true, _, true, _) => Some(ResizeDirection::NorthWest),
+                        (_, true, true, _) => Some(ResizeDirection::NorthEast),
+                        (true, _, _, true) => Some(ResizeDirection::SouthWest),
+                        (_, true, _, true) => Some(ResizeDirection::SouthEast),
+                        (true, ..) => Some(ResizeDirection::West),
+                        (_, true, ..) => Some(ResizeDirection::East),
+                        (_, _, true, _) => Some(ResizeDirection::North),
+                        (.., true) => Some(ResizeDirection::South),
+                        _ => None,
+                    };
+                    if edge != dw.edge {
+                        dw.edge = edge;
+                        let cursor = match edge {
+                            Some(ResizeDirection::West | ResizeDirection::East) => CursorIcon::EwResize,
+                            Some(ResizeDirection::North | ResizeDirection::South) => CursorIcon::NsResize,
+                            Some(ResizeDirection::NorthWest | ResizeDirection::SouthEast) => CursorIcon::NwseResize,
+                            Some(ResizeDirection::NorthEast | ResizeDirection::SouthWest) => CursorIcon::NeswResize,
+                            None => CursorIcon::Default,
+                        };
+                        window.set_cursor(cursor);
+                    }
+                }
+                dw.dirty = true;
+            }
+            WindowEvent::CursorLeft { .. } => {
+                dw.ui.input.left();
+                dw.dirty = true;
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let down = state == ElementState::Pressed;
+                let fullscreen = window.fullscreen().is_some();
+                let pointer = dw.ui.input.pointer;
+                let on_chrome = !fullscreen
+                    && !system::MOBILE
+                    && pointer.is_some_and(|(x, y)| {
+                        let corner_ids = [ui::id("dp-close"), ui::id("dp-fullscreen")];
+                        y < DRAG_STRIP && !dw.ui.over_any_of(x, y, &corner_ids)
+                    });
+                let edge = dw.edge.filter(|_| down && !fullscreen);
+                if let Some(edge) = edge {
+                    let _ = window.drag_resize_window(edge);
+                } else if down && on_chrome {
+                    let pos = pointer.unwrap_or((0.0, 0.0));
+                    let double = dw.chrome_pressed.is_some_and(|(at, prev)| {
+                        at.elapsed() < DOUBLE_CLICK && (pos.0 - prev.0).hypot(pos.1 - prev.1) < 6.0
+                    });
+                    if double && !cfg!(target_os = "macos") {
+                        dw.chrome_pressed = None;
+                        window.set_maximized(!window.is_maximized());
+                    } else {
+                        dw.chrome_pressed = Some((Instant::now(), pos));
+                        let _ = window.drag_window();
+                    }
+                } else {
+                    dw.ui.input.button(down);
+                }
+                dw.dirty = true;
+            }
+            WindowEvent::ModifiersChanged(m) => dw.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
+                // display window only handles window-level fullscreen/escape keys; playback keys are strictly disabled (read-only)
+                let toggle_fs = match &event.logical_key {
+                    Key::Named(NamedKey::F11) => true,
+                    Key::Character(c)
+                        if cfg!(target_os = "macos")
+                            && dw.modifiers.super_key()
+                            && dw.modifiers.control_key()
+                            && c.eq_ignore_ascii_case("f") =>
+                    {
+                        true
+                    }
+                    _ => false,
+                };
+                if toggle_fs {
+                    self.shell.display.request(display::DisplayCommand::ToggleFullscreen);
+                    self.apply_display_command(event_loop);
+                } else if matches!(event.logical_key, Key::Named(NamedKey::Escape)) && window.fullscreen().is_some() {
+                    self.shell.display.request(display::DisplayCommand::SetMode(display::DisplayMode::Windowed));
+                    self.apply_display_command(event_loop);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                dw.redraw_pending_since = None;
+                dw.frame_stalled = false;
+                let size = window.inner_size();
+                if size.width > 0 && size.height > 0 && window.is_minimized() != Some(true) {
+                    dw.minimized = false;
+                    if !dw.os_occluded {
+                        dw.surface_occluded = false;
+                    }
+                }
+                self.sync_background_state();
+                if self.is_display_visible() {
+                    self.display_frame(event_loop);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn display_frame(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        objc2::rc::autoreleasepool(|_| self.display_frame_inner(event_loop));
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        self.display_frame_inner(event_loop);
+    }
+
+    fn display_frame_inner(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(dw) = self.display_win.as_mut() else { return };
+        if dw.is_hidden() {
+            return;
+        }
+        let window = dw.window.clone();
+        let size = surface_size(&window);
+        if size.width == 0 || size.height == 0 || window.is_minimized() == Some(true) {
+            dw.minimized = true;
+            self.sync_background_state();
+            return;
+        }
+        let (frame, suboptimal) = match dw.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) => (t, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(t) => (t, true),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                configure_surface(&dw.surface, &self.gpu.device, &dw.config);
+                dw.dirty = true;
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                dw.surface_occluded = true;
+                self.sync_background_state();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                if !dw.focused {
+                    dw.surface_occluded = true;
+                    self.sync_background_state();
+                }
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return;
+            }
+        };
+
+        let now = Instant::now();
+        let dt = (now - dw.last_frame).as_secs_f32().min(0.1);
+        dw.last_frame = now;
+        let time = self.started.elapsed().as_secs_f32();
+
+        if self.text.poll_fonts() {
+            dw.dirty = true;
+        }
+        self.shell.pump(&self.gpu, &mut self.renderer);
+        let scale = window.scale_factor() as f32;
+        let (lw, lh) = (size.width as f32 / scale, size.height as f32 / scale);
+        dw.scene.begin(lw, lh, scale);
+        dw.ui.begin(time, dt);
+        self.shell.display_frame(&mut dw.ui, &mut dw.scene, &mut self.text, time);
+        let ui_moving = dw.ui.end();
+
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let target = Some((&view, dw.config.format, dw.config.color_space));
+        self.renderer.render(&self.gpu, &mut dw.scene, &mut self.text, size.width, size.height, target);
+        drop(view);
+        window.pre_present_notify();
+        self.gpu.queue.present(frame);
+        if suboptimal {
+            dw.config.width = size.width.max(1);
+            dw.config.height = size.height.max(1);
+            configure_surface(&dw.surface, &self.gpu.device, &dw.config);
+        }
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        self.post_frame_poll = Some(Instant::now() + POST_FRAME_POLL_DELAY);
+        self.shell.display.fullscreen = window.fullscreen().is_some();
+
+        let delay = if ui_moving { Some(Duration::ZERO) } else { self.shell.display_next_wakeup(&dw.ui, time) };
+        match delay {
+            Some(d) if d.is_zero() => {
+                if self.software {
+                    dw.next_wake = Some(now + CAPPED_FRAME);
+                } else {
+                    dw.dirty = true;
+                    dw.next_wake = None;
+                }
+            }
+            Some(d) => dw.next_wake = Some(Instant::now() + d),
+            None => dw.next_wake = None,
+        }
+        self.apply_display_command(event_loop);
     }
 
     fn is_hidden(&self) -> bool {
@@ -842,8 +1485,12 @@ impl Running {
     }
 
     // keeps background restriction in step with visibility and focus across windows, linux and macos
+    fn is_display_visible(&self) -> bool {
+        self.display_win.as_ref().is_some_and(|d| !d.is_hidden())
+    }
+
     fn sync_background_state(&mut self) {
-        if self.is_hidden() {
+        if self.is_hidden() && !self.is_display_visible() {
             self.shell.set_hidden(true);
             if !self.bg_trimmed && self.shell.background_restriction() {
                 self.bg_trimmed = true;
@@ -1430,6 +2077,54 @@ fn is_wayland(window: &Window) -> bool {
 }
 
 // the window's look on each system, the same for the first window and one rebuilt after the tray hid it
+
+fn find_monitor_handle(event_loop: &ActiveEventLoop, target: Option<&display::DisplayMonitor>) -> Option<winit::monitor::MonitorHandle> {
+    if let Some(t) = target {
+        for m in event_loop.available_monitors() {
+            let pos = m.position();
+            let name = m.name().unwrap_or_default();
+            let id = format!("{name}@{},{}", pos.x, pos.y);
+            if id == t.id || (!name.is_empty() && name == t.name) {
+                return Some(m);
+            }
+        }
+    }
+    event_loop.primary_monitor().or_else(|| event_loop.available_monitors().next())
+}
+
+fn display_window_attributes(bounds: display::DisplayBounds, pos: Option<(i32, i32)>) -> WindowAttributes {
+    let mut attrs = Window::default_attributes()
+        .with_title("Mochy — Now Playing")
+        .with_inner_size(LogicalSize::new(
+            bounds.width.max(display::MIN_DISPLAY_WIDTH) as f32,
+            bounds.height.max(display::MIN_DISPLAY_HEIGHT) as f32,
+        ))
+        .with_min_inner_size(LogicalSize::new(display::MIN_DISPLAY_WIDTH as f32, display::MIN_DISPLAY_HEIGHT as f32));
+    if let Some((x, y)) = pos {
+        attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::WindowAttributesExtMacOS;
+        attrs = attrs.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        attrs = attrs.with_decorations(false).with_window_icon(window_icon());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::wayland::WindowAttributesExtWayland;
+        attrs = attrs.with_name("mochy", "mochy-display");
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use winit::platform::windows::WindowAttributesExtWindows;
+        attrs = attrs.with_undecorated_shadow(true);
+    }
+    attrs
+}
+
 fn window_attributes() -> WindowAttributes {
     let attrs = Window::default_attributes()
         .with_title("Mochy")
@@ -1739,11 +2434,19 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     let stand_in = stand_in.create_view(&wgpu::TextureViewDescriptor::default());
 
     let pick = args.iter().any(|a| a == "--pick");
+    let display_snap = args.iter().any(|a| a == "--display");
+    if display_snap {
+        shell.display.open = true;
+    }
     let mut draw = |ui: &mut ui::Ui, shell: &mut shell::Shell, t: f32| {
         shell.pump_all(&gpu, &mut renderer);
         scene.begin(w, h, scale);
         ui.begin(t, 1.0 / 60.0);
-        shell.frame(ui, &mut scene, &mut text, t);
+        if display_snap {
+            shell.display_frame(ui, &mut scene, &mut text, t);
+        } else {
+            shell.frame(ui, &mut scene, &mut text, t);
+        }
         ui.end();
         renderer.render(&gpu, &mut scene, &mut text, pw, ph, Some((&stand_in, surface_format, wgpu::SurfaceColorSpace::Srgb)));
         shell.end_frame(&mut renderer);

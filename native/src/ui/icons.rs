@@ -12,7 +12,7 @@ macro_rules! icon_files {
 }
 
 const SOURCES: &[(&str, &str)] = icon_files!(
-    "album", "arrowLeft", "arrowRight", "artist", "chevron", "clock", "close", "download", "edit", "expand", "flask", "folder", "folderFilled", "heart", "heartFilled",
+    "album", "arrowLeft", "arrowRight", "artist", "chevron", "clock", "close", "display", "download", "edit", "expand", "flask", "folder", "folderFilled", "heart", "heartFilled",
     "home", "homeFilled", "library", "libraryFilled", "lyrics", "mochy", "more", "music", "mute", "next", "pause", "phone", "pin",
     "play", "playlistAdd", "playlistPlay", "plus", "pointer", "prev", "profile", "queue", "queueMusic", "radio", "repeat",
     "repeatOne", "search", "searchFilled", "settings", "share", "shuffle", "sidebar", "sidebarExpand", "skipTriangle",
