@@ -68,6 +68,7 @@ use crate::pages::artist::{ArtistAction, ArtistView};
 use crate::pages::search::{SearchAction, SearchPage};
 use crate::pages::{Covers, Opened, Picks};
 use crate::theme::*;
+use crate::theme::{CLASSIC_GUTTER, CLASSIC_RIGHT_PANE_W};
 use crate::ui::{id, id_at, sub, Curve, Id, Ui};
 use mochy_core::library::AppSettings;
 use mochy_core::link::LinkStateView;
