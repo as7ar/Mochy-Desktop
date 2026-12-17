@@ -1552,7 +1552,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
 // customisation
 
 fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let current_style = pref_str(&shell.settings, &["appearance", "uiStyle"], "bento").to_string();
+    let current_style = pref_str(&shell.settings, &["appearance", "uiStyle"], "classic").to_string();
     let mut style_pills = row().gap(6.0);
     for (idx, (value, label)) in [("classic", "Classic"), ("bento", "Bento")].into_iter().enumerate() {
         let me = id_at("ap-style", idx);

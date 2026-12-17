@@ -1324,7 +1324,7 @@ impl Shell {
         if let Some(action) = alert::clicked(self, ui) {
             self.alert_action(action);
         }
-        let classic = settings_prefs::pref_str(&self.settings, &["appearance", "uiStyle"], "bento") == "classic";
+        let classic = settings_prefs::pref_str(&self.settings, &["appearance", "uiStyle"], "classic") == "classic";
         let anim = settings_prefs::animations_enabled(&self.settings);
         let (main, rail_t, pane, content_x, rail_rect, right_pane_rect, bottom_bar_rect) = if classic {
             let rail_on = self.sidebar_open && m.rail_allowed;
