@@ -4,7 +4,10 @@ use super::{Metrics, Shell, Tab};
 use crate::backend::CollectionId;
 use crate::pages::Opened;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, GLASS_BLUR, GLASS_SATURATION, RAIL_W, RAIL_X, SURFACE, TEXT_SECONDARY};
+use crate::theme::{
+    bold, CLASSIC_GLASS_BLUR as GLASS_BLUR, CLASSIC_GLASS_SATURATION as GLASS_SATURATION,
+    RAIL_W, RAIL_X, CLASSIC_SURFACE as SURFACE, CLASSIC_TEXT_SECONDARY as TEXT_SECONDARY,
+};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 

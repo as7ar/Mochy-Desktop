@@ -3,7 +3,11 @@
 use super::settings_prefs::animations_enabled;
 use super::{cover_fade, Metrics, PaneTab, Shell};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{font, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SWITCH_ON, TEXT, TEXT_SECONDARY};
+use crate::theme::{
+    font, CLASSIC_GLASS_BLUR as GLASS_BLUR, CLASSIC_GLASS_SATURATION as GLASS_SATURATION,
+    CLASSIC_GLASS_TINT as GLASS_TINT, CLASSIC_SURFACE as SURFACE, CLASSIC_SWITCH_ON as SWITCH_ON,
+    CLASSIC_TEXT_SECONDARY as TEXT_SECONDARY, TEXT,
+};
 use crate::ui::{col, div, icon, id, row, text, El, Id, Ui};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::widgets::{bounce, hover};

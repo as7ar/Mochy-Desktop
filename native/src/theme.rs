@@ -40,6 +40,16 @@ pub const RAIL_W: f32 = 52.0;
 pub const CONTENT_X: f32 = 88.0;
 pub const CONTENT_X_RAIL_HIDDEN: f32 = 52.0;
 
+pub const CLASSIC_PANEL: Color = Color::hex(0x111113);
+pub const CLASSIC_SURFACE: Color = Color::hex(0x1d1d20);
+pub const CLASSIC_SWITCH_ON: Color = Color::hex(0x2c2c2c);
+pub const CLASSIC_TEXT_SECONDARY: Color = Color::WHITE.with_alpha(0.64);
+pub const CLASSIC_GLASS_BLUR: f32 = 48.0;
+pub const CLASSIC_GLASS_SATURATION: f32 = 1.8;
+pub const CLASSIC_GLASS_TINT: Color = Color::rgba(20.0 / 255.0, 20.0 / 255.0, 22.0 / 255.0, 0.72);
+pub const CLASSIC_RIGHT_PANE_W: f32 = 340.0;
+pub const CLASSIC_GUTTER: f32 = 32.0;
+
 // the quick hover and colour fades
 pub const HOVER: f32 = 0.16;
 

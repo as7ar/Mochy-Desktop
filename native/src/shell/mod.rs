@@ -4,6 +4,7 @@ mod alert;
 mod cover_fade;
 mod classic_pill;
 mod classic_rail;
+mod classic_pane;
 mod devices;
 mod integrations;
 mod lyrics;
@@ -270,7 +271,7 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    fn new(width: f32, height: f32, _mac: bool, phone: bool, insets: Insets) -> Self {
+    fn new(width: f32, height: f32, mac: bool, phone: bool, insets: Insets, classic: bool) -> Self {
         if phone {
             return Self {
                 width,
@@ -287,21 +288,41 @@ impl Metrics {
                 safe_bottom: insets.bottom,
             };
         }
-        let pane_beside = width > 960.0;
-        let pane_w = if width <= 960.0 { 328.0f32.min(width * 0.88) } else { RIGHT_PANE_W };
+        let pane_beside = if classic { width > 860.0 } else { width > 960.0 };
+        let pane_w = if classic {
+            match width {
+                w if w <= 860.0 => 336.0f32.min(w * 0.88),
+                w if w <= 1120.0 => 296.0,
+                _ => CLASSIC_RIGHT_PANE_W,
+            }
+        } else if width <= 960.0 {
+            328.0f32.min(width * 0.88)
+        } else {
+            RIGHT_PANE_W
+        };
         Self {
             width,
             height,
             pane_w,
             pane_beside,
-            gutter: PAGE_PAD_X,
+            gutter: if classic {
+                if width <= 1120.0 { 24.0 } else { CLASSIC_GUTTER }
+            } else {
+                PAGE_PAD_X
+            },
             compact: width <= 760.0,
             np_text: match width {
                 w if w <= 760.0 => 88.0,
                 w if w <= 1120.0 => 118.0,
                 _ => 150.0,
             },
-            corner_top: if cfg!(target_os = "macos") { 52.0 } else { 12.0 },
+            corner_top: if classic {
+                if mac { 52.0 } else { 12.0 }
+            } else if cfg!(target_os = "macos") {
+                52.0
+            } else {
+                12.0
+            },
             rail_allowed: width >= 560.0,
             phone: false,
             safe_top: 0.0,
@@ -1317,14 +1338,14 @@ impl Shell {
     }
 
     pub fn frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
-        let m = Metrics::new(scene.width(), scene.height(), self.mac, self.phone, self.insets);
+        let classic = settings_prefs::pref_str(&self.settings, &["appearance", "uiStyle"], "classic") == "classic";
+        let m = Metrics::new(scene.width(), scene.height(), self.mac, self.phone, self.insets, classic);
         self.tick_playback(time);
         self.tick_clock(time);
         self.handle_clicks(ui);
         if let Some(action) = alert::clicked(self, ui) {
             self.alert_action(action);
         }
-        let classic = settings_prefs::pref_str(&self.settings, &["appearance", "uiStyle"], "classic") == "classic";
         let anim = settings_prefs::animations_enabled(&self.settings);
         let (main, rail_t, pane, content_x, rail_rect, right_pane_rect, bottom_bar_rect) = if classic {
             let rail_on = self.sidebar_open && m.rail_allowed;
@@ -1386,7 +1407,7 @@ impl Shell {
                         classic_rail::sidebar(self, ui, scene, text, &m, rail_t);
                     }
                     if m.pane_beside && pane > 0.001 {
-                        pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                        classic_pane::draw(self, ui, scene, text, &m, pane);
                     }
                     classic_pill::draw(self, ui, scene, text, main, &m);
                     if let Some(r) = ui.rect(id("pill-body")) {
@@ -1394,7 +1415,7 @@ impl Shell {
                     }
                     classic_rail::corner_nav(self, ui, scene, text, &m);
                     if !m.pane_beside && pane > 0.001 {
-                        pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                        classic_pane::draw(self, ui, scene, text, &m, pane);
                     }
                 } else {
                     scene.fill(main, PANEL_RADIUS, PANEL);
@@ -1434,13 +1455,15 @@ impl Shell {
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
         alert::draw(self, ui, scene, text, m.width, m.height);
         // on a phone the toast floats over the mini player, on desktop just above the bottom player bar
-        let toast_at = match (m.phone, self.full_open) {
-            (true, true) => m.safe_top + 120.0,
-            (true, false) => phone::foot_top(self, &m) + 12.0,
-            (false, true) => m.height,
-            (false, false) => bottom_bar_rect.y + 12.0,
+        let (toast_at, toast_bounds) = if m.phone {
+            let at = if self.full_open { m.safe_top + 120.0 } else { phone::foot_top(self, &m) + 12.0 };
+            (at, main)
+        } else if classic {
+            (main.bottom(), main)
+        } else {
+            let at = if self.full_open { m.height } else { bottom_bar_rect.y + 12.0 };
+            (at, Rect::new(0.0, 0.0, m.width, m.height))
         };
-        let toast_bounds = if m.phone { main } else { Rect::new(0.0, 0.0, m.width, m.height) };
         toast::draw(self, ui, scene, text, toast_bounds, toast_at, time);
         profiles::draw_gate(self, ui, scene, text, m.width, m.height);
         window_controls::draw(self, ui, scene, text, m.width);
