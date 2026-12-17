@@ -2,6 +2,8 @@
 
 mod alert;
 mod cover_fade;
+mod classic_pill;
+mod classic_rail;
 mod devices;
 mod integrations;
 mod lyrics;
@@ -65,7 +67,8 @@ use crate::pages::artist::{ArtistAction, ArtistView};
 use crate::pages::search::{SearchAction, SearchPage};
 use crate::pages::{Covers, Opened, Picks};
 use crate::theme::{
-    BG, BORDER_SUBTLE, BOTTOM_BAR_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, PANEL, PANEL_RADIUS, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, SURFACE,
+    BG, BORDER_SUBTLE, BOTTOM_BAR_H, CONTENT_X, CONTENT_X_RAIL_HIDDEN, GUTTER, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, PANEL, PANEL_RADIUS,
+    RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, SURFACE,
 };
 use crate::ui::{id, id_at, sub, Curve, Id, Ui};
 use mochy_core::library::AppSettings;
@@ -256,6 +259,8 @@ pub(crate) struct Metrics {
     pub pane_beside: bool,
     pub gutter: f32,
     pub compact: bool,
+    pub np_text: f32,
+    pub corner_top: f32,
     // below 560 the rail stays away whatever the toggle says
     pub rail_allowed: bool,
     // the iphone layout, and how much of the screen's top and foot the status bar and home bar keep
@@ -274,6 +279,8 @@ impl Metrics {
                 pane_beside: false,
                 gutter: phone::GUTTER,
                 compact: true,
+                np_text: 88.0,
+                corner_top: insets.top + 6.0,
                 rail_allowed: false,
                 phone: true,
                 safe_top: insets.top,
@@ -289,6 +296,12 @@ impl Metrics {
             pane_beside,
             gutter: PAGE_PAD_X,
             compact: width <= 760.0,
+            np_text: match width {
+                w if w <= 760.0 => 88.0,
+                w if w <= 1120.0 => 118.0,
+                _ => 150.0,
+            },
+            corner_top: if cfg!(target_os = "macos") { 52.0 } else { 12.0 },
             rail_allowed: width >= 560.0,
             phone: false,
             safe_top: 0.0,
@@ -1311,35 +1324,49 @@ impl Shell {
         if let Some(action) = alert::clicked(self, ui) {
             self.alert_action(action);
         }
+        let classic = settings_prefs::pref_str(&self.settings, &["appearance", "uiStyle"], "bento") == "classic";
         let anim = settings_prefs::animations_enabled(&self.settings);
-        let rail_t = ui.flag(id("rail"), self.sidebar_open && m.rail_allowed, if anim { 0.24 } else { 0.0 });
-        let rail_w = RAIL_W_COMPACT + (RAIL_W_EXPANDED - RAIL_W_COMPACT) * rail_t;
-        let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.36 } else { 0.28 });
+        let (main, rail_t, pane, content_x, rail_rect, right_pane_rect, bottom_bar_rect) = if classic {
+            let rail_on = self.sidebar_open && m.rail_allowed;
+            let rail_t = ui.flag(id("rail"), rail_on, if anim { 0.5 } else { 0.0 });
+            let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.52 } else { 0.42 });
+            let content_x = CONTENT_X_RAIL_HIDDEN + (CONTENT_X - CONTENT_X_RAIL_HIDDEN) * rail_t;
+            let pane_space = if m.pane_beside { m.pane_w * pane } else { 0.0 };
+            let main = Rect::new(0.0, 0.0, m.width - pane_space, m.height);
+            let rail_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
+            let right_pane_rect = if m.pane_beside {
+                Rect::new(main.right(), 0.0, m.pane_w, m.height)
+            } else {
+                Rect::new(m.width - m.pane_w * pane, 0.0, m.pane_w, m.height)
+            };
+            (main, rail_t, pane, content_x, rail_rect, right_pane_rect, main)
+        } else {
+            let rail_t = ui.flag(id("rail"), self.sidebar_open && m.rail_allowed, if anim { 0.24 } else { 0.0 });
+            let rail_w = RAIL_W_COMPACT + (RAIL_W_EXPANDED - RAIL_W_COMPACT) * rail_t;
+            let pane = ui.flag(id("pane"), self.pane.is_some(), if !anim { 0.0 } else if self.pane.is_some() { 0.36 } else { 0.28 });
+            let body_h = (m.height - BOTTOM_BAR_H - OUTER_GAP * 3.0).max(200.0);
+            let rail_rect = Rect::new(OUTER_GAP, OUTER_GAP, rail_w, body_h);
+            let pane_w_active = if m.pane_beside { m.pane_w * pane } else { 0.0 };
+            let pane_gap = if pane_w_active > 0.5 { OUTER_GAP } else { 0.0 };
+            let main_x = if m.rail_allowed { rail_rect.right() + OUTER_GAP } else { OUTER_GAP };
+            let main_w = (m.width - main_x - OUTER_GAP - pane_w_active - pane_gap).max(320.0);
+            let main = if m.phone { Rect::new(0.0, 0.0, m.width, m.height) } else { Rect::new(main_x, OUTER_GAP, main_w, body_h) };
+            let right_pane_rect = if m.pane_beside {
+                Rect::new(main.right() + OUTER_GAP, OUTER_GAP, m.pane_w, body_h)
+            } else {
+                Rect::new(m.width - OUTER_GAP - m.pane_w * pane, OUTER_GAP, m.pane_w, body_h)
+            };
+            let bottom_bar_rect = Rect::new(
+                OUTER_GAP,
+                m.height - BOTTOM_BAR_H - OUTER_GAP,
+                (m.width - OUTER_GAP * 2.0).max(320.0),
+                BOTTOM_BAR_H,
+            );
+            (main, rail_t, pane, PAGE_PAD_X, rail_rect, right_pane_rect, bottom_bar_rect)
+        };
         if let Some(tab) = self.pane {
             self.shown_pane = tab;
         }
-        let body_h = (m.height - BOTTOM_BAR_H - OUTER_GAP * 3.0).max(200.0);
-        let rail_rect = Rect::new(OUTER_GAP, OUTER_GAP, rail_w, body_h);
-        let pane_w_active = if m.pane_beside { m.pane_w * pane } else { 0.0 };
-        let pane_gap = if pane_w_active > 0.5 { OUTER_GAP } else { 0.0 };
-        let main_x = if m.rail_allowed { rail_rect.right() + OUTER_GAP } else { OUTER_GAP };
-        let main_w = (m.width - main_x - OUTER_GAP - pane_w_active - pane_gap).max(320.0);
-        let main = if m.phone {
-            Rect::new(0.0, 0.0, m.width, m.height)
-        } else {
-            Rect::new(main_x, OUTER_GAP, main_w, body_h)
-        };
-        let right_pane_rect = if m.pane_beside {
-            Rect::new(main.right() + OUTER_GAP, OUTER_GAP, m.pane_w, body_h)
-        } else {
-            Rect::new(m.width - OUTER_GAP - m.pane_w * pane, OUTER_GAP, m.pane_w, body_h)
-        };
-        let bottom_bar_rect = Rect::new(
-            OUTER_GAP,
-            m.height - BOTTOM_BAR_H - OUTER_GAP,
-            (m.width - OUTER_GAP * 2.0).max(320.0),
-            BOTTOM_BAR_H,
-        );
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
 
@@ -1351,25 +1378,49 @@ impl Shell {
                     self.phone_page(ui, scene, text, main, &m, time);
                 }
             } else if full < 0.999 {
-                scene.fill(main, PANEL_RADIUS, PANEL);
-                scene.push_clip(main, PANEL_RADIUS);
-                self.page(ui, scene, text, main, PAGE_PAD_X, &m, time);
-                scene.pop_clip();
-                scene.stroke(main, PANEL_RADIUS, 1.0, BORDER_SUBTLE);
-                if m.rail_allowed {
-                    rail::sidebar(self, ui, scene, text, rail_rect, rail_t);
-                }
-                if m.pane_beside && pane > 0.001 {
-                    pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
-                }
-                pill::draw(self, ui, scene, text, bottom_bar_rect, &m);
-                self.pill_rect = ui.rect(id("pill-body")).or(Some(bottom_bar_rect));
-                if !m.pane_beside && pane > 0.001 {
-                    pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                if classic {
+                    scene.push_clip(main, 0.0);
+                    self.page(ui, scene, text, main, content_x, &m, time);
+                    scene.pop_clip();
+                    if rail_t > 0.001 {
+                        classic_rail::sidebar(self, ui, scene, text, &m, rail_t);
+                    }
+                    if m.pane_beside && pane > 0.001 {
+                        pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                    }
+                    classic_pill::draw(self, ui, scene, text, main, &m);
+                    if let Some(r) = ui.rect(id("pill-body")) {
+                        self.pill_rect = Some(r);
+                    }
+                    classic_rail::corner_nav(self, ui, scene, text, &m);
+                    if !m.pane_beside && pane > 0.001 {
+                        pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                    }
+                } else {
+                    scene.fill(main, PANEL_RADIUS, PANEL);
+                    scene.push_clip(main, PANEL_RADIUS);
+                    self.page(ui, scene, text, main, PAGE_PAD_X, &m, time);
+                    scene.pop_clip();
+                    scene.stroke(main, PANEL_RADIUS, 1.0, BORDER_SUBTLE);
+                    if m.rail_allowed {
+                        rail::sidebar(self, ui, scene, text, rail_rect, rail_t);
+                    }
+                    if m.pane_beside && pane > 0.001 {
+                        pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                    }
+                    pill::draw(self, ui, scene, text, bottom_bar_rect, &m);
+                    self.pill_rect = ui.rect(id("pill-body")).or(Some(bottom_bar_rect));
+                    if !m.pane_beside && pane > 0.001 {
+                        pane::draw(self, ui, scene, text, &m, right_pane_rect, pane);
+                    }
                 }
             }
             if full > 0.001 {
-                let from = self.pill_rect.unwrap_or(bottom_bar_rect);
+                let from = if classic {
+                    self.pill_rect.unwrap_or(Rect::new(main.w * 0.5 - 230.0, 24.0, 460.0, 46.0))
+                } else {
+                    self.pill_rect.unwrap_or(bottom_bar_rect)
+                };
                 player::draw(self, ui, scene, text, m.width, m.height, full, from, time);
             }
             sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());

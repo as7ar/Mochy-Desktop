@@ -1552,6 +1552,27 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
 // customisation
 
 fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    let current_style = pref_str(&shell.settings, &["appearance", "uiStyle"], "bento").to_string();
+    let mut style_pills = row().gap(6.0);
+    for (idx, (value, label)) in [("classic", "Classic"), ("bento", "Bento")].into_iter().enumerate() {
+        let me = id_at("ap-style", idx);
+        if ui.clicked(me) && value != current_style {
+            set_pref(&mut shell.settings, &["appearance", "uiStyle"], json!(value));
+            *dirty = true;
+        }
+        style_pills = style_pills.child(action_pill(ui, me, label, false, value == current_style));
+    }
+    let style_row = row()
+        .w_full()
+        .min_h(52.0)
+        .px(14.0)
+        .py(10.0)
+        .gap(13.0)
+        .align_center()
+        .child(light_badge("layout"))
+        .child(col().grow(1.0).min_w(0.0).child(text("Interface layout", bold(14.0, TEXT))).child(text("Switch between the original floating layout and Bento.", font(12.5, TEXT_SECONDARY))))
+        .child(style_pills);
+
     let cover_r = pref_f32(&shell.settings, &["appearance", "coverRadius"], 14.0).clamp(0.0, 24.0);
     let blur = blur_enabled(&shell.settings);
     let el_blur = element_blur_enabled(&shell.settings);
@@ -1639,6 +1660,8 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     col()
         .w_full()
         .child(page_title("Customisation"))
+        .child(section_title("Layout"))
+        .child(card_group().child(style_row))
         .child(
             col()
                 .w_full()
