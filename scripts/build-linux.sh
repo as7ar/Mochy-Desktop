@@ -124,7 +124,7 @@ fi
 
 ARCH="$(uname -m)"
 echo "Building Mochy release binary for $ARCH..."
-cargo build --release --manifest-path native/Cargo.toml
+cargo build -p mochy-native --release
 
 if [ "$INSTALL_APP" = true ]; then
   install_app

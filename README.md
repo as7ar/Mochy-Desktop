@@ -120,8 +120,8 @@ You only need this if you want to change the code or you're on a system without 
 
 ```bash
 git clone https://github.com/ryukeicii/Mochy-Desktop.git
-cd Mochy-Desktop/native
-cargo run --release
+cd Mochy-Desktop/
+cargo run -p mochy-native --release
 ```
 
 First build takes a while, the next ones are much faster. The app lands in `native/target/release/mochy-native` (`mochy-native.exe` on Windows).
@@ -169,8 +169,8 @@ sudo zypper install -y \
 Then build it, or let the helper script install the packages, build Mochy and add it to your app launcher in one go:
 
 ```bash
-cargo build --release --manifest-path native/Cargo.toml   # build only
-./scripts/build-linux.sh --deps --install                 # or everything at once
+cargo build -p mochy-native --release      # build only
+./scripts/build-linux.sh --deps --install  # or everything at once
 ```
 
 ### Optional keys
@@ -188,7 +188,6 @@ Never commit your keys.
 ### Check your change
 
 ```bash
-cd native
 cargo check    # does it compile?
 cargo test     # engine, toolkit and layout tests
 ```
